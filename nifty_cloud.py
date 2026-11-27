@@ -40,8 +40,8 @@ def load_or_init_state(today_str):
     init_st = {
         "true_res": 26000,
         "true_sup": 25300,
-        "support_ladder": list((25300, 25200, 25100)),
-        "resistance_ladder": list((26000,)),
+        "support_ladder":,
+        "resistance_ladder":,
         "position": "FLAT",
         "entry_price": None,
         "entry_mode": None,
@@ -57,26 +57,33 @@ def load_or_init_state(today_str):
         "hr_high": None,
         "hr_low": None,
         "days_in_structure": 1,
-        "recent_closes": list(),
+        "recent_closes": [],
         "learning": {
             "wins": 0,
             "losses": 0,
             "consecutive_fakeouts": 0,
             "adaptive_buffer_pts": 5.0,
-            "trade_log": list()
+            "trade_log": []
         }
     }
     save_state(init_st)
     return init_st
 
 def send_tg(msg):
-    url = "https://api." + "telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/sendMessage"
-    data = urllib.parse.urlencode({"chat_id": TELEGRAM_CHAT_ID, "text": msg, "parse_mode": "Markdown"}).encode("utf-8")
+    url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendMessage"
+    data = urllib.parse.urlencode({
+        "chat_id": TELEGRAM_CHAT_ID,
+        "text": msg,
+        "parse_mode": "Markdown"
+    }).encode("utf-8")
     with urllib.request.urlopen(urllib.request.Request(url, data=data), timeout=15) as r:
         print("Telegram status:", r.status)
 
 def record_trade_outcome(st, exit_price, reason):
-    learn = st.setdefault("learning", {"wins": 0, "losses": 0, "consecutive_fakeouts": 0, "adaptive_buffer_pts": 5.0, "trade_log": list()})
+    learn = st.setdefault("learning", {
+        "wins": 0, "losses": 0, "consecutive_fakeouts": 0,
+        "adaptive_buffer_pts": 5.0, "trade_log": []
+    })
     ep = float(st.get("entry_price") or exit_price)
     pos = st.get("position", "FLAT")
     pts = round((exit_price - ep) if pos == "LONG" else (ep - exit_price), 2)
@@ -91,7 +98,7 @@ def record_trade_outcome(st, exit_price, reason):
         learn["consecutive_fakeouts"] = int(learn.get("consecutive_fakeouts", 0)) + 1
         learn["adaptive_buffer_pts"] = min(20.0, float(learn.get("adaptive_buffer_pts", 5.0)) + 5.0)
 
-    log = learn.get("trade_log", list())
+    log = learn.get("trade_log", [])
     log.append({"dir": pos, "mode": st.get("entry_mode"), "entry": ep, "exit": exit_price, "pts": pts, "reason": reason})
     learn["trade_log"] = log[-15:]
     return pts, learn["adaptive_buffer_pts"]
@@ -134,14 +141,14 @@ def run_once():
 
     r_val = int(st["true_res"])
     s_val = int(st["true_sup"])
-    sup_ladder = st.get("support_ladder", list((25300, 25200, 25100)))
-    res_ladder = st.get("resistance_ladder", list((26000,)))
+    sup_ladder = st.get("support_ladder", [25300, 25200, 25100])
+    res_ladder = st.get("resistance_ladder", [26000])
     pos = st.get("position", "FLAT")
     trail = st.get("trail_stop")
     buf = float(st.get("learning", {}).get("adaptive_buffer_pts", 5.0))
     atm = int(round(ltp / 50.0) * 50)
 
-    recent = st.get("recent_closes", list())
+    recent = st.get("recent_closes", [])
     if recent:
         last_c = recent[-1]
         prev_bearish = float(last_c["close"]) < float(last_c["open"])
@@ -160,7 +167,7 @@ def run_once():
 
         if pos == "FLAT" and prev_bearish and (pre_p < (s_val - buf) or pre_p < (prev_floor - buf)):
             exact_sl = s_val if pre_p < s_val else prev_floor
-            new_res_ladder = sorted(list(set(res_ladder + list((exact_sl,)))))[:4]
+            new_res_ladder = sorted(list(set(res_ladder + [exact_sl])))[:4]
             next_sup = next((lvl for lvl in sup_ladder if lvl < pre_p), floor_100(pre_p) - 100)
             st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "SHORT", pre_p, "912_CONT", exact_sl, floor_100(pre_p)
             st["true_res"], st["true_sup"], st["resistance_ladder"] = exact_sl, next_sup, new_res_ladder
@@ -172,7 +179,7 @@ def run_once():
             )
         elif pos == "FLAT" and prev_bullish and (pre_p > (r_val + buf) or pre_p > (prev_ceil + buf)):
             exact_sl = r_val if pre_p > r_val else prev_ceil
-            new_sup_ladder = sorted(list(set(sup_ladder + list((exact_sl,)))), reverse=True)[:4]
+            new_sup_ladder = sorted(list(set(sup_ladder + [exact_sl])), reverse=True)[:4]
             next_res = next((lvl for lvl in res_ladder if lvl > pre_p), ceil_100(pre_p) + 100)
             st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "LONG", pre_p, "912_CONT", exact_sl, ceil_100(pre_p)
             st["true_sup"], st["true_res"], st["support_ladder"] = exact_sl, next_res, new_sup_ladder
@@ -193,19 +200,137 @@ def run_once():
         save_state(st)
         send_tg(msg)
         return
-
     # ================= 2. VIGILANT INTRADAY 15-MIN & 1-HOUR ENGINE (9:15 AM - 3:25 PM) =================
     if cur_t < datetime.time(15, 25):
         bucket = get_1h_bucket(ist_now)
         prev_bucket = int(st.get("hr_bucket", -1))
 
-        if prev_bucket == -1 or st.get("hr_open") is None:
-            st["hr_bucket"] = bucket
-            st["hr_open"], st["hr_high"], st["hr_low"] = ltp, ltp, ltp
-        elif bucket == prev_bucket:
-            st["hr_high"] = max(float(st["hr_high"]), ltp)
-            st["hr_low"] = min(float(st["hr_low"]), ltp)
-
+        # A. Live Trailing Stop & Ratchet Management (Runs every 15 mins)
         if pos == "LONG":
             cur_mile = floor_100(ltp)
             last_m = int(st.get("last_milestone") or floor_100(float(st.get("entry_price") or ltp)))
+            if cur_mile > last_m:
+                new_sl = max(float(trail or s_val), float(cur_mile - 100))
+                st["last_milestone"] = cur_mile
+                if new_sl > float(trail or 0):
+                    st["trail_stop"] = new_sl
+                    trail = new_sl
+                    send_tg(f"📈 *TRAILING SL RATCHETED (LONG)*\n• *LTP:* `{ltp}` cleared `{cur_mile}`\n• *New Trailing SL:* `{new_sl}`")
+            if trail is not None and ltp < float(trail):
+                pts, new_buf = record_trade_outcome(st, ltp, "TRAIL_SL_HIT")
+                st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "FLAT", None, None, None, None
+                st["blocked_dir_today"] = "LONG"
+                save_state(st)
+                send_tg(f"🛑 *EXIT LONG: TRAILING SL HIT*\n• *Exit Price:* `{ltp}` (< SL `{trail}`) | *P&L:* `{pts:+.2f}` pts\n• *Adaptive Buffer:* `{new_buf}` pts | *Status:* `FLAT`")
+                return
+
+        elif pos == "SHORT":
+            cur_mile = ceil_100(ltp)
+            last_m = int(st.get("last_milestone") or ceil_100(float(st.get("entry_price") or ltp)))
+            if cur_mile < last_m:
+                new_sl = min(float(trail or r_val), float(cur_mile + 100))
+                st["last_milestone"] = cur_mile
+                if trail is None or new_sl < float(trail):
+                    st["trail_stop"] = new_sl
+                    trail = new_sl
+                    send_tg(f"📉 *TRAILING SL RATCHETED (SHORT)*\n• *LTP:* `{ltp}` broke `{cur_mile}`\n• *New Trailing SL:* `{new_sl}`")
+            if trail is not None and ltp > float(trail):
+                pts, new_buf = record_trade_outcome(st, ltp, "TRAIL_SL_HIT")
+                st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "FLAT", None, None, None, None
+                st["blocked_dir_today"] = "SHORT"
+                save_state(st)
+                send_tg(f"🛑 *EXIT SHORT: TRAILING SL HIT*\n• *Exit Price:* `{ltp}` (> SL `{trail}`) | *P&L:* `{pts:+.2f}` pts\n• *Adaptive Buffer:* `{new_buf}` pts | *Status:* `FLAT`")
+                return
+
+        # B. Evaluate Completed 1-Hour Candle when hour bucket advances
+        if prev_bucket != -1 and bucket > prev_bucket and st.get("hr_open") is not None and st.get("eval_bucket") != prev_bucket:
+            c_open = float(st["hr_open"])
+            c_high = float(st["hr_high"])
+            c_low = float(st["hr_low"])
+            c_close = ltp
+            st["eval_bucket"] = prev_bucket
+            blocked = st.get("blocked_dir_today")
+
+            # Case 1: Probing above resistance
+            if st.get("probe_side") == "ABOVE_RES" or c_high > r_val:
+                if c_close < r_val and c_high < (r_val + buf * 2) and c_close < c_open:
+                    # 1H Uncharted Territory Trap Reversal -> SHORT
+                    if pos == "FLAT" and blocked != "SHORT":
+                        st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "SHORT", c_close, "1H_TRAP_REV", float(r_val), floor_100(c_close)
+                        st["probe_side"], st["probe_hours"] = None, 0
+                        send_tg(f"🔻 *SIGNAL: ENTER SHORT — `NIFTY {atm} PE` (1H Trap Reversal)*\n• *1H Close:* `{c_close}` rejected `{r_val}` (High `{c_high}`)\n• *Stop-Loss:* `{r_val}` | *Targets:* `{sup_ladder}`")
+                elif c_close > (r_val + buf):
+                    st["probe_side"] = "ABOVE_RES"
+                    st["probe_hours"] = int(st.get("probe_hours", 0)) + 1
+                    if st["probe_hours"] >= 2 and pos == "FLAT" and blocked != "LONG":
+                        # 2-Hour Sustained Breakout -> LONG + Polarity Flip
+                        new_sup_ladder = sorted(list(set(sup_ladder + [r_val])), reverse=True)[:4]
+                        rem_res = [lvl for lvl in res_ladder if lvl > c_close]
+                        next_res = rem_res[0] if rem_res else ceil_100(c_close) + 100
+                        if not rem_res:
+                            rem_res = [next_res]
+                        st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "LONG", c_close, "2H_BREAKOUT", float(r_val), ceil_100(c_close)
+                        st["true_sup"], st["true_res"] = r_val, next_res
+                        st["support_ladder"], st["resistance_ladder"] = new_sup_ladder, rem_res
+                        st["probe_side"], st["probe_hours"] = None, 0
+                        send_tg(f"🚀 *SIGNAL: ENTER LONG — `NIFTY {atm} CE` (2H Sustained Breakout)*\n• *2nd 1H Close:* `{c_close}` held above `{r_val}`\n• *Polarity Flip:* `{r_val}` is now Support | *New Sup Ladder:* `{new_sup_ladder}`\n• *Stop-Loss:* `{r_val}` | *Next Res:* `{next_res}`")
+
+            # Case 2: Probing below support
+            elif st.get("probe_side") == "BELOW_SUP" or c_low < s_val:
+                if c_close > s_val and c_low > (s_val - buf * 2) and c_close > c_open:
+                    # 1H Uncharted Territory Trap Reversal -> LONG
+                    if pos == "FLAT" and blocked != "LONG":
+                        st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "LONG", c_close, "1H_TRAP_REV", float(s_val), ceil_100(c_close)
+                        st["probe_side"], st["probe_hours"] = None, 0
+                        send_tg(f"🚀 *SIGNAL: ENTER LONG — `NIFTY {atm} CE` (1H Trap Reversal)*\n• *1H Close:* `{c_close}` reclaimed `{s_val}` (Low `{c_low}`)\n• *Stop-Loss:* `{s_val}` | *Targets:* `{res_ladder}`")
+                elif c_close < (s_val - buf):
+                    st["probe_side"] = "BELOW_SUP"
+                    st["probe_hours"] = int(st.get("probe_hours", 0)) + 1
+                    if st["probe_hours"] >= 2 and pos == "FLAT" and blocked != "SHORT":
+                        # 2-Hour Sustained Breakdown -> SHORT + Polarity Flip
+                        new_res_ladder = sorted(list(set(res_ladder + [s_val])))[:4]
+                        rem_sup = [lvl for lvl in sup_ladder if lvl < c_close]
+                        next_sup = rem_sup[0] if rem_sup else floor_100(c_close) - 100
+                        if not rem_sup:
+                            rem_sup = [next_sup]
+                        st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "SHORT", c_close, "2H_BREAKDOWN", float(s_val), floor_100(c_close)
+                        st["true_res"], st["true_sup"] = s_val, next_sup
+                        st["resistance_ladder"], st["support_ladder"] = new_res_ladder, rem_sup
+                        st["probe_side"], st["probe_hours"] = None, 0
+                        send_tg(f"🔻 *SIGNAL: ENTER SHORT — `NIFTY {atm} PE` (2H Sustained Breakdown)*\n• *2nd 1H Close:* `{c_close}` held below `{s_val}`\n• *Polarity Flip:* `{s_val}` is now Resistance | *New Res Ladder:* `{new_res_ladder}`\n• *Stop-Loss:* `{s_val}` | *Next Sup:* `{next_sup}`")
+
+            # Start tracking the new 1H candle bucket
+            st["hr_bucket"] = bucket
+            st["hr_open"], st["hr_high"], st["hr_low"] = ltp, ltp, ltp
+        elif prev_bucket == -1 or st.get("hr_open") is None:
+            st["hr_bucket"] = bucket
+            st["hr_open"], st["hr_high"], st["hr_low"] = ltp, ltp, ltp
+        else:
+            st["hr_high"] = max(float(st["hr_high"]), ltp)
+            st["hr_low"] = min(float(st["hr_low"]), ltp)
+
+        save_state(st)
+        print(f"[{ist_now.strftime('%H:%M')} IST] LTP={ltp} | Pos={st['position']} | Sup={st['true_sup']} | Res={st['true_res']}")
+        return
+
+    # ================= 3. DAILY CLOSE VERDICT (3:25 PM - 3:35 PM IST) =================
+    if cur_t <= datetime.time(15, 45):
+        recent.append({"date": today_str, "open": d_op, "high": d_hi, "low": d_lo, "close": ltp})
+        st["recent_closes"] = recent[-10:]
+        st["days_in_structure"] = int(st.get("days_in_structure", 1)) + 1
+        learn = st.get("learning", {})
+        save_state(st)
+        msg = (
+            f"🔔 *3:30 PM IST DAILY STRUCTURE VERDICT ({today_str})*\n"
+            f"• *Close:* `{ltp}` (O: `{d_op}` | H: `{d_hi}` | L: `{d_lo}`)\n"
+            f"• *Active Position:* `{st['position']}` | *Trail SL:* `{st['trail_stop']}`\n"
+            f"• *Support Ladder:* `{st['support_ladder']}` | *Resistance Ladder:* `{st['resistance_ladder']}`\n"
+            f"• *Stats:* Wins `{learn.get('wins', 0)}` / Losses `{learn.get('losses', 0)}` | *Buffer:* `{buf}` pts"
+        )
+        send_tg(msg)
+        return
+
+    print(f"After market hours ({ist_now.strftime('%H:%M')} IST). Exiting silently.")
+
+if __name__ == "__main__":
+    run_once()
