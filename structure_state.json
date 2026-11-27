@@ -1,0 +1,17 @@
+{
+  "true_res": 26000,
+  "true_sup": 25500,
+  "position": "FLAT",
+  "trail_stop": null,
+  "anchor_date": "2026-11-27",
+  "days_in_structure": 2,
+  "recent_closes": [
+    {
+      "date": "2026-11-27",
+      "open": 25839.25,
+      "high": 25909.15,
+      "low": 25565.9,
+      "close": 25607.2
+    }
+  ]
+}
