@@ -40,8 +40,8 @@ def load_or_init_state(today_str):
     init_st = {
         "true_res": 26000,
         "true_sup": 25300,
-        "support_ladder":,
-        "resistance_ladder":,
+        "support_ladder": list((25300, 25200, 25100)),
+        "resistance_ladder": list((26000,)),
         "position": "FLAT",
         "entry_price": None,
         "entry_mode": None,
@@ -57,13 +57,13 @@ def load_or_init_state(today_str):
         "hr_high": None,
         "hr_low": None,
         "days_in_structure": 1,
-        "recent_closes": [],
+        "recent_closes": list(),
         "learning": {
             "wins": 0,
             "losses": 0,
             "consecutive_fakeouts": 0,
             "adaptive_buffer_pts": 5.0,
-            "trade_log": []
+            "trade_log": list()
         }
     }
     save_state(init_st)
@@ -82,7 +82,7 @@ def send_tg(msg):
 def record_trade_outcome(st, exit_price, reason):
     learn = st.setdefault("learning", {
         "wins": 0, "losses": 0, "consecutive_fakeouts": 0,
-        "adaptive_buffer_pts": 5.0, "trade_log": []
+        "adaptive_buffer_pts": 5.0, "trade_log": list()
     })
     ep = float(st.get("entry_price") or exit_price)
     pos = st.get("position", "FLAT")
@@ -98,7 +98,7 @@ def record_trade_outcome(st, exit_price, reason):
         learn["consecutive_fakeouts"] = int(learn.get("consecutive_fakeouts", 0)) + 1
         learn["adaptive_buffer_pts"] = min(20.0, float(learn.get("adaptive_buffer_pts", 5.0)) + 5.0)
 
-    log = learn.get("trade_log", [])
+    log = learn.get("trade_log", list())
     log.append({"dir": pos, "mode": st.get("entry_mode"), "entry": ep, "exit": exit_price, "pts": pts, "reason": reason})
     learn["trade_log"] = log[-15:]
     return pts, learn["adaptive_buffer_pts"]
@@ -141,14 +141,14 @@ def run_once():
 
     r_val = int(st["true_res"])
     s_val = int(st["true_sup"])
-    sup_ladder = st.get("support_ladder", [25300, 25200, 25100])
-    res_ladder = st.get("resistance_ladder", [26000])
+    sup_ladder = st.get("support_ladder", list((25300, 25200, 25100)))
+    res_ladder = st.get("resistance_ladder", list((26000,)))
     pos = st.get("position", "FLAT")
     trail = st.get("trail_stop")
     buf = float(st.get("learning", {}).get("adaptive_buffer_pts", 5.0))
     atm = int(round(ltp / 50.0) * 50)
 
-    recent = st.get("recent_closes", [])
+    recent = st.get("recent_closes", list())
     if recent:
         last_c = recent[-1]
         prev_bearish = float(last_c["close"]) < float(last_c["open"])
@@ -167,7 +167,7 @@ def run_once():
 
         if pos == "FLAT" and prev_bearish and (pre_p < (s_val - buf) or pre_p < (prev_floor - buf)):
             exact_sl = s_val if pre_p < s_val else prev_floor
-            new_res_ladder = sorted(list(set(res_ladder + [exact_sl])))[:4]
+            new_res_ladder = sorted(list(set(res_ladder + list((exact_sl,)))))[:4]
             next_sup = next((lvl for lvl in sup_ladder if lvl < pre_p), floor_100(pre_p) - 100)
             st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "SHORT", pre_p, "912_CONT", exact_sl, floor_100(pre_p)
             st["true_res"], st["true_sup"], st["resistance_ladder"] = exact_sl, next_sup, new_res_ladder
@@ -179,7 +179,7 @@ def run_once():
             )
         elif pos == "FLAT" and prev_bullish and (pre_p > (r_val + buf) or pre_p > (prev_ceil + buf)):
             exact_sl = r_val if pre_p > r_val else prev_ceil
-            new_sup_ladder = sorted(list(set(sup_ladder + [exact_sl])), reverse=True)[:4]
+            new_sup_ladder = sorted(list(set(sup_ladder + list((exact_sl,)))), reverse=True)[:4]
             next_res = next((lvl for lvl in res_ladder if lvl > pre_p), ceil_100(pre_p) + 100)
             st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "LONG", pre_p, "912_CONT", exact_sl, ceil_100(pre_p)
             st["true_sup"], st["true_res"], st["support_ladder"] = exact_sl, next_res, new_sup_ladder
@@ -254,7 +254,6 @@ def run_once():
             # Case 1: Probing above resistance
             if st.get("probe_side") == "ABOVE_RES" or c_high > r_val:
                 if c_close < r_val and c_high < (r_val + buf * 2) and c_close < c_open:
-                    # 1H Uncharted Territory Trap Reversal -> SHORT
                     if pos == "FLAT" and blocked != "SHORT":
                         st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "SHORT", c_close, "1H_TRAP_REV", float(r_val), floor_100(c_close)
                         st["probe_side"], st["probe_hours"] = None, 0
@@ -263,12 +262,11 @@ def run_once():
                     st["probe_side"] = "ABOVE_RES"
                     st["probe_hours"] = int(st.get("probe_hours", 0)) + 1
                     if st["probe_hours"] >= 2 and pos == "FLAT" and blocked != "LONG":
-                        # 2-Hour Sustained Breakout -> LONG + Polarity Flip
-                        new_sup_ladder = sorted(list(set(sup_ladder + [r_val])), reverse=True)[:4]
-                        rem_res = [lvl for lvl in res_ladder if lvl > c_close]
+                        new_sup_ladder = sorted(list(set(sup_ladder + list((r_val,)))), reverse=True)[:4]
+                        rem_res = list((lvl for lvl in res_ladder if lvl > c_close))
                         next_res = rem_res[0] if rem_res else ceil_100(c_close) + 100
                         if not rem_res:
-                            rem_res = [next_res]
+                            rem_res = list((next_res,))
                         st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "LONG", c_close, "2H_BREAKOUT", float(r_val), ceil_100(c_close)
                         st["true_sup"], st["true_res"] = r_val, next_res
                         st["support_ladder"], st["resistance_ladder"] = new_sup_ladder, rem_res
@@ -278,7 +276,6 @@ def run_once():
             # Case 2: Probing below support
             elif st.get("probe_side") == "BELOW_SUP" or c_low < s_val:
                 if c_close > s_val and c_low > (s_val - buf * 2) and c_close > c_open:
-                    # 1H Uncharted Territory Trap Reversal -> LONG
                     if pos == "FLAT" and blocked != "LONG":
                         st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "LONG", c_close, "1H_TRAP_REV", float(s_val), ceil_100(c_close)
                         st["probe_side"], st["probe_hours"] = None, 0
@@ -287,12 +284,11 @@ def run_once():
                     st["probe_side"] = "BELOW_SUP"
                     st["probe_hours"] = int(st.get("probe_hours", 0)) + 1
                     if st["probe_hours"] >= 2 and pos == "FLAT" and blocked != "SHORT":
-                        # 2-Hour Sustained Breakdown -> SHORT + Polarity Flip
-                        new_res_ladder = sorted(list(set(res_ladder + [s_val])))[:4]
-                        rem_sup = [lvl for lvl in sup_ladder if lvl < c_close]
+                        new_res_ladder = sorted(list(set(res_ladder + list((s_val,)))))[:4]
+                        rem_sup = list((lvl for lvl in sup_ladder if lvl < c_close))
                         next_sup = rem_sup[0] if rem_sup else floor_100(c_close) - 100
                         if not rem_sup:
-                            rem_sup = [next_sup]
+                            rem_sup = list((next_sup,))
                         st["position"], st["entry_price"], st["entry_mode"], st["trail_stop"], st["last_milestone"] = "SHORT", c_close, "2H_BREAKDOWN", float(s_val), floor_100(c_close)
                         st["true_res"], st["true_sup"] = s_val, next_sup
                         st["resistance_ladder"], st["support_ladder"] = new_res_ladder, rem_sup
@@ -334,3 +330,5 @@ def run_once():
 
 if __name__ == "__main__":
     run_once()
+
+
