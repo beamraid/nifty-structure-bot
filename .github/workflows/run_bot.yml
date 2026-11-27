@@ -3,8 +3,8 @@ name: Nifty Structure Bot
 on:
   schedule:
     - cron: '42 3 * * 1-5'
-    - cron: '0,15,30,45 4,5,6,7,8,9 * * 1-5'
     - cron: '45 3 * * 1-5'
+    - cron: '0,15,30,45 4,5,6,7,8,9 * * 1-5'
     - cron: '0 10 * * 1-5'
   workflow_dispatch:
 
@@ -15,9 +15,9 @@ jobs:
   run-scanner:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
@@ -36,8 +36,12 @@ jobs:
 
       - name: Save updated structure state
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@://github.com"
-          git add structure_state.json
-          git diff --staged --quiet || git commit -m "Update structure state"
-          git push
+          if [ -f "structure_state.json" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add structure_state.json
+            git diff --staged --quiet || git commit -m "Update structure state"
+            git push
+          fi
+
+
