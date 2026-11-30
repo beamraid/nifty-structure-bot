@@ -1,0 +1,35 @@
+{
+  "true_res": 26000,
+  "true_sup": 25300,
+  "support_ladder": [
+    25300,
+    25200,
+    25100
+  ],
+  "resistance_ladder": [
+    26000
+  ],
+  "position": "FLAT",
+  "entry_price": null,
+  "entry_mode": null,
+  "trail_stop": null,
+  "last_milestone": null,
+  "blocked_dir_today": null,
+  "probe_side": null,
+  "probe_hours": 0,
+  "active_date": "2026-11-30",
+  "hr_bucket": 0,
+  "eval_bucket": -1,
+  "hr_open": 25810.75,
+  "hr_high": 25810.75,
+  "hr_low": 25810.75,
+  "days_in_structure": 1,
+  "recent_closes": [],
+  "learning": {
+    "wins": 0,
+    "losses": 0,
+    "consecutive_fakeouts": 0,
+    "adaptive_buffer_pts": 5.0,
+    "trade_log": []
+  }
+}
