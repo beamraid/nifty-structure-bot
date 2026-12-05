@@ -256,12 +256,11 @@ def run_agent() -> None:
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
     state = load_state()
 
-    # Manual workflow_dispatch test ping (works on weekends/off-hours without altering state)
     if event_name == "workflow_dispatch":
         client = AngelClient()
         client.login()
         daily_df = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
         mtf = compute_mtf_and_elliott_levels(daily_df) if not daily_df.empty else {}
         levels_txt = format_levels_summary(mtf) if mtf else "MTF levels pending market data."
-
-        send_telegram(
+        ping_msg = (
+            f"SYSTEM PING OK — Nifty Agent (v2.1 Wave-Liquidity)\n"
