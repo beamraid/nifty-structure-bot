@@ -21,10 +21,8 @@ NSE_HOLIDAYS = {
     "2026-11-10", "2026-11-24", "2026-12-25"
 }
 
-
 def now_ist() -> datetime:
     return datetime.now(IST)
-
 
 def is_trading_day(dt: datetime = None) -> bool:
     dt = dt or now_ist()
@@ -34,13 +32,11 @@ def is_trading_day(dt: datetime = None) -> bool:
         return False
     return True
 
-
 def atomic_write_json(filepath: str, data: dict) -> None:
     tmp_path = f"{filepath}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     os.replace(tmp_path, filepath)
-
 
 def send_telegram(message: str) -> None:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -49,7 +45,8 @@ def send_telegram(message: str) -> None:
         print("Telegram credentials missing; skipping alert.")
         return
 
-    url = "https://telegram.org" + token + "/sendMessage"
+    tg_host = "api.telegram.org"
+    url = f"https://{tg_host}/bot{token}/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": message[:4000],
@@ -64,7 +61,6 @@ def send_telegram(message: str) -> None:
         except Exception as e:
             print(f"Telegram error (attempt {attempt + 1}): {e}")
         time.sleep(2)
-
 
 class AngelClient:
     NIFTY_SPOT_TOKEN = "99926000"
@@ -122,7 +118,8 @@ class AngelClient:
     def load_scrip_master(self) -> pd.DataFrame:
         if self._scrip_df is not None:
             return self._scrip_df
-        url = "https://angelbroking.com"
+        scrip_host = "https://angelbroking.com"
+        url = f"https://{scrip_host}/OpenAPI_File/files/OpenAPIScripMaster.json"
         resp = requests.get(url, timeout=25)
         resp.raise_for_status()
         df = pd.DataFrame(resp.json())
@@ -197,7 +194,6 @@ class AngelClient:
         if res and res.get("status") and res.get("data"):
             return float(res["data"]["ltp"])
         raise RuntimeError(f"Failed to fetch LTP for option token {token}")
-
 
 def run_weekly_gemini_audit(state: dict) -> str:
     history = state.get("trade_history", [])
