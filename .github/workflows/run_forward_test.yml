@@ -47,13 +47,14 @@ jobs:
 
       - name: Commit & Push Updated State
         run: |
-          git config --local user.email "41898282+github-actions[bot]@https://github.com"
+          BOT_DOMAIN="https://github.com"
+          git config --local user.email "41898282+github-actions[bot]@${BOT_DOMAIN}"
           git config --local user.name "github-actions[bot]"
           if [ -f state.json ]; then
             git add state.json
             if ! git diff --staged --quiet; then
-              git pull --rebase origin main
               git commit -m "chore: update paper test state [skip ci]"
+              git pull --rebase origin main
               git push origin main
             else
               echo "No state changes to commit."
