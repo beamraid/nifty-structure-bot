@@ -84,7 +84,7 @@ def evaluate_new_entry(state, nifty_ltp, vix_ltp, s_high, s_low, pdh, pdl, squee
         f"- Spot: {nifty_ltp:.2f} | VIX: {vix_ltp:.2f} | SL: {sl:.2f} | TP: {tp:.2f}\n\n[Gemini Audit]\n{audit}"
     )
 
-def send_daily_eod_summary(state, nifty_ltp, vix_ltp, pdh, pdl, today_str):
+def send_daily_eod_summary(state, nifty_ltp, vix_ltp, pdh, pdl, today_str, now_ist):
     hist = state["trade_history"]
     todays = [t for t in hist if t.get("date") == today_str]
     day_pnl = round(sum(t["pnl"] for t in todays), 2)
@@ -98,6 +98,15 @@ def send_daily_eod_summary(state, nifty_ltp, vix_ltp, pdh, pdl, today_str):
         f"- Close: {nifty_ltp:.2f} | VIX: {vix_ltp:.2f} | PDH {pdh:.2f} | PDL {pdl:.2f}\n{act}\n"
         f"- Equity: Rs.{state['capital']:,.2f} ({roi:+.2f}% ROI) | Win Rate: {wr:.1f}% ({len(hist)} trades)\n- Next Sizing: {lots} lots ({note})"
     )
+    if now_ist.weekday() == 4:
+        recent = hist[-15:]
+        breakdown = ", ".join(f"{t['setup'].split('(')[0].strip()}:Rs.{t['pnl']:+.0f}" for t in recent) or "No trades executed yet"
+        weekly_audit = get_gemini_validation(
+            f"Weekly Strategy Self-Audit (Day {state['days_elapsed']}/180): Capital Rs.{state['capital']:,.2f} ({roi:+.2f}% ROI), "
+            f"Win Rate {wr:.1f}% across {len(hist)} trades, Streak {state['consecutive_losses']}. Recent trades: {breakdown}. "
+            f"Suggest if PDH/PDL trap (5-45pt sweep/15pt snap), VIX>=13.5, or 120pt PDR squeeze need adjustment."
+        )
+        send_telegram(f"[FRIDAY WEEKLY AI STRATEGY AUDIT - DAY {state['days_elapsed']}/180]\n{weekly_audit}")
     state["last_summary_date"] = today_str
 
 def run_agent():
@@ -140,7 +149,7 @@ def run_agent():
         manage_open_position(state, state["active_position"], nifty_ltp, now_ist, today_str)
     evaluate_new_entry(state, nifty_ltp, vix_ltp, s_high, s_low, pdh, pdl, squeeze, atr_1h, now_ist)
     if (now_ist.hour == 15 and now_ist.minute >= 40) and state.get("last_summary_date") != today_str:
-        send_daily_eod_summary(state, nifty_ltp, vix_ltp, pdh, pdl, today_str)
+        send_daily_eod_summary(state, nifty_ltp, vix_ltp, pdh, pdl, today_str, now_ist)
     save_state(state)
     api.terminateSession(ANGEL_CLIENT_CODE)
     print(f"[{now_ist.strftime('%H:%M IST')}] Cycle complete. Spot={nifty_ltp}, VIX={vix_ltp}")
