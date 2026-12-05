@@ -47,8 +47,7 @@ jobs:
 
       - name: Commit & Push Updated State
         run: |
-          BOT_DOMAIN="https://github.com"
-          git config --local user.email "41898282+github-actions[bot]@${BOT_DOMAIN}"
+          git config --local user.email "github-actions@bot.local"
           git config --local user.name "github-actions[bot]"
           if [ -f state.json ]; then
             git add state.json
