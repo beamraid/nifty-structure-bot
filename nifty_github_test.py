@@ -2,7 +2,7 @@ import os
 from datetime import datetime
 import pandas as pd
 from bot_helpers import (
-    IST, NIFTY_TOKEN, VIX_TOKEN, LOT_SIZE, ANGEL_CLIENT_CODE,
+    IST, NIFTY_TOKEN, VIX_TOKEN, LOT_SIZE, INITIAL_CAPITAL, ANGEL_CLIENT_CODE,
     load_state, save_state, calculate_dynamic_lots,
     send_telegram, get_gemini_validation, connect_angel,
     fetch_ltp, fetch_candles, compute_levels_and_atr
@@ -17,7 +17,6 @@ NSE_HOLIDAYS = {
 
 GITHUB_EVENT_NAME = os.environ.get("GITHUB_EVENT_NAME", "schedule")
 
-
 def select_option_strike(spot, direction, now_ist):
     atm = round(spot / 50.0) * 50
     is_thursday = (now_ist.weekday() == 3)
@@ -27,7 +26,6 @@ def select_option_strike(spot, direction, now_ist):
         strike = atm + 50 if is_thursday else atm
     tag = "1-Strike ITM (Expiry)" if is_thursday else "ATM"
     return strike, tag
-
 
 def manage_open_position(state, pos, nifty_ltp, now_ist, today_str):
     direction = pos["direction"]
@@ -79,11 +77,11 @@ def manage_open_position(state, pos, nifty_ltp, now_ist, today_str):
     send_telegram(exit_msg)
     return True
 
-
 def evaluate_new_entry(state, nifty_ltp, vix_ltp, session_high, session_low, pdh, pdl, pdr_squeeze, atr_1h, now_ist):
     is_thursday = (now_ist.weekday() == 3)
     past_cutoff = is_thursday and (now_ist.hour > 14 or (now_ist.hour == 14 and now_ist.minute >= 15))
-    if state["active_position"] or past_cutoff:
+    past_eod_entry = (now_ist.hour > 15 or (now_ist.hour == 15 and now_ist.minute >= 0))
+    if state["active_position"] or past_cutoff or past_eod_entry:
         return
     signal_dir = None
     setup_name = None
@@ -136,6 +134,37 @@ def evaluate_new_entry(state, nifty_ltp, vix_ltp, session_high, session_low, pdh
     )
     send_telegram(entry_msg)
 
+def send_daily_eod_summary(state, nifty_ltp, vix_ltp, pdh, pdl, today_str):
+    history = state["trade_history"]
+    todays_trades = [t for t in history if t.get("date") == today_str]
+    day_pnl = round(sum(t["pnl"] for t in todays_trades), 2)
+    total_trades = len(history)
+    wins = sum(1 for t in history if t["pnl"] > 0)
+    win_rate = (wins / total_trades * 100.0) if total_trades > 0 else 0.0
+    total_roi = ((state["capital"] - INITIAL_CAPITAL) / INITIAL_CAPITAL) * 100.0
+    lots, throttle_note = calculate_dynamic_lots(state)
+
+    if todays_trades:
+        trade_lines = "\n".join(
+            f"  - `{t['strike']} {t['direction']}` ({t['reason']}): `₹{t['pnl']:+,.2f}`"
+            for t in todays_trades
+        )
+        activity_block = f"• *Today's Trades ({len(todays_trades)}):* `₹{day_pnl:+,.2f}`\n{trade_lines}"
+    else:
+        activity_block = "• *Today's Activity:* `0 trades` (Stayed idle — no valid trap/breakout)"
+
+    summary_msg = (
+        f"📊 *DAILY EOD SCORECARD — DAY {state['days_elapsed']}/180*\n"
+        f"• *Date:* `{today_str}` (Post-3:40 PM CAS Close)\n"
+        f"• *Nifty Official Close:* `{nifty_ltp:.2f}` | *VIX:* `{vix_ltp:.2f}`\n"
+        f"• *Session Levels:* PDH `{pdh:.2f}` | PDL `{pdl:.2f}`\n"
+        f"{activity_block}\n"
+        f"• *Equity:* `₹{state['capital']:,.2f}` (`{total_roi:+.2f}%` ROI)\n"
+        f"• *Stats:* `{total_trades}` total trades | `{win_rate:.1f}%` win rate\n"
+        f"• *Next Day Sizing:* `{lots} lots` ({throttle_note})"
+    )
+    send_telegram(summary_msg)
+    state["last_summary_date"] = today_str
 
 def run_agent():
     now_ist = datetime.now(IST)
@@ -143,7 +172,7 @@ def run_agent():
     is_manual_test = (GITHUB_EVENT_NAME == "workflow_dispatch")
     is_closed = (now_ist.weekday() >= 5) or (today_str in NSE_HOLIDAYS)
     market_open_time = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
-    market_close_time = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
+    market_close_time = now_ist.replace(hour=16, minute=0, second=0, microsecond=0)
     in_hours = market_open_time <= now_ist <= market_close_time
 
     if (is_closed or not in_hours) and not is_manual_test:
@@ -188,27 +217,3 @@ def run_agent():
             f"• *1H ATR Stop:* `{atr_1h:.1f} pts` | *Squeeze:* `{pdr_squeeze}`\n"
             f"• *Sizing:* `{lots} lots` ({throttle_status})\n"
             f"• *Equity:* `₹{state['capital']:,.2f}` (Day {state['days_elapsed']}/180)\n\n"
-            f"🤖 *Gemini Audit:*\n{ai_note}"
-        )
-        print(msg)
-        send_telegram(msg)
-        save_state(state)
-        smart_api.terminateSession(ANGEL_CLIENT_CODE)
-        return
-
-    pos = state.get("active_position")
-    if pos:
-        exited = manage_open_position(state, pos, nifty_ltp, now_ist, today_str)
-        if exited:
-            save_state(state)
-            smart_api.terminateSession(ANGEL_CLIENT_CODE)
-            return
-
-    evaluate_new_entry(state, nifty_ltp, vix_ltp, session_high, session_low, pdh, pdl, pdr_squeeze, atr_1h, now_ist)
-    save_state(state)
-    smart_api.terminateSession(ANGEL_CLIENT_CODE)
-    print(f"[{now_ist.strftime('%H:%M IST')}] Cycle complete. Spot={nifty_ltp}, VIX={vix_ltp}")
-
-
-if __name__ == "__main__":
-    run_agent()
