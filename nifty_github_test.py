@@ -118,7 +118,8 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
     }
-    def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
+
+def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
     df = df_1h.copy()
     prev_close = df["close"].shift(1)
     tr = pd.concat([
@@ -249,6 +250,7 @@ def format_levels_summary(mtf: dict) -> str:
         f"Monthly Pivot / S3: {m['pivot']} / {m['cam_s3']}\n"
         f"Elliott Fib-Cam Confluence: {cz_str}"
     )
+
 def run_agent() -> None:
     now_dt = now_ist()
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
@@ -471,4 +473,68 @@ def run_agent() -> None:
                 signal_dir = "LONG"
                 engine_name = "ENGINE_B_FIB_CAM_REVERSAL"
                 break
+            if spot_high >= cz - 35.0 and spot_close < w_r3 and spot_close < cz:
+                signal_dir = "SHORT"
+                engine_name = "ENGINE_B_FIB_CAM_REVERSAL"
+                break
 
+    if signal_dir is None:
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    try:
+        contract = client.select_option_contract(spot_close, signal_dir, is_expiry_day)
+    except Exception as e:
+        print(f"Contract selection skipped: {e}")
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    if contract["ltp"] < 35.0 or (contract["spread"] > 2.5 and contract["spread"] > 0.015 * contract["ltp"]):
+        print(f"Illiquid/wide spread on {contract['symbol']} (LTP {contract['ltp']}, Spread {contract['spread']}). Skipped.")
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    risk_pct, risk_tier = evaluate_risk_governor(state)
+    risk_budget_inr = state["current_capital"] * risk_pct
+    stop_pts = max(20.0, min(40.0, round(ind_1h["atr14"] * 0.75, 1)))
+    delta_est = 0.62 if is_expiry_day else 0.52
+    opt_risk_per_unit = stop_pts * delta_est
+    lot_size = contract["lot_size"]
+
+    raw_lots = math.floor(risk_budget_inr / (opt_risk_per_unit * lot_size))
+    lots = max(1, min(MAX_LOTS_CAP, raw_lots))
+    total_qty = lots * lot_size
+    fill_entry = round(contract["ltp"] * (1.0 + SLIPPAGE_PCT), 2)
+
+    stop_spot = round(spot_close - stop_pts, 2) if signal_dir == "LONG" else round(spot_close + stop_pts, 2)
+
+    state["active_position"] = {
+        "engine": engine_name,
+        "direction": signal_dir,
+        "symbol": contract["symbol"],
+        "token": contract["token"],
+        "lot_size": lot_size,
+        "base_lots": lots,
+        "total_qty": total_qty,
+        "avg_entry_price": fill_entry,
+        "entry_spot": spot_close,
+        "stop_pts": stop_pts,
+        "stop_spot": stop_spot,
+        "pyramided": False,
+        "order_count": 2,
+        "entry_time": now_dt.strftime("%H:%M IST")
+    }
+    state["daily_stats"]["trades_taken"] += 1
+
+    send_telegram(
+        f"ENTRY [{engine_name}] {signal_dir}\n"
+        f"Contract: {contract['symbol']} | Lots: {lots} ({total_qty} qty)\n"
+        f"Fill Opt: Rs {fill_entry:.2f} | Spot: {spot_close:.2f}\n"
+        f"Spot Stop: {stop_spot:.2f} (-{stop_pts} pts) | VIX: {vix_val:.2f}\n"
+        f"Risk Tier: {risk_tier} ({risk_pct * 100:.1f}%)"
+    )
+
+    atomic_write_json(STATE_FILE, state)
+
+if __name__ == "__main__":
+    run_agent()
