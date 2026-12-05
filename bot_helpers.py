@@ -26,7 +26,6 @@ ANGEL_CLIENT_CODE = os.environ.get("ANGEL_CLIENT_CODE", "").strip()
 ANGEL_MPIN = os.environ.get("ANGEL_MPIN", "").strip()
 ANGEL_TOTP_SECRET = os.environ.get("ANGEL_TOTP_SECRET", "").strip()
 
-
 def load_state():
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r") as f:
@@ -48,11 +47,9 @@ def load_state():
         "pdr_squeeze": False
     }
 
-
 def save_state(state):
     with open(STATE_FILE, "w") as f:
         json.dump(state, f, indent=2)
-
 
 def calculate_dynamic_lots(state):
     capital = state["capital"]
@@ -72,11 +69,9 @@ def calculate_dynamic_lots(state):
         return 1, f"DEFENSIVE (DD:{drawdown_pct:.1f}%)"
     return state["base_lots"], f"NORMAL (DD:{drawdown_pct:.1f}%, MC_Risk:{ruin_prob:.1f}%)"
 
-
 def send_telegram(message):
     if not TG_TOKEN or not TG_CHAT_ID:
-        print("Telegram credentials missing; skipping alert.")
-        return
+        raise RuntimeError("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is empty!")
     host = "api" + ".telegram.org"
     url = f"https://{host}/bot{TG_TOKEN}/sendMessage"
     payload = {
@@ -84,15 +79,14 @@ def send_telegram(message):
         "text": message,
         "parse_mode": "Markdown"
     }
-    try:
+    r = requests.post(url, json=payload, timeout=15)
+    if not r.ok:
+        print(f"Markdown send failed ({r.status_code}): {r.text} — retrying plain text...")
+        payload.pop("parse_mode")
         r = requests.post(url, json=payload, timeout=15)
         if not r.ok:
-            print(f"Telegram API error ({r.status_code}): {r.text}")
-        else:
-            print("Telegram alert sent successfully.")
-    except Exception as e:
-        print(f"Telegram send exception: {e}")
-
+            raise RuntimeError(f"Telegram rejected message ({r.status_code}): {r.text}")
+    print("Telegram alert sent successfully.")
 
 def get_gemini_validation(context_summary):
     if not GEMINI_API_KEY:
@@ -117,7 +111,6 @@ def get_gemini_validation(context_summary):
     except Exception as e:
         return f"Gemini audit unavailable ({e}); proceeding on deterministic rules."
 
-
 def connect_angel():
     smart_api = SmartConnect(api_key=ANGEL_API_KEY)
     totp = pyotp.TOTP(ANGEL_TOTP_SECRET).now()
@@ -126,13 +119,11 @@ def connect_angel():
         raise RuntimeError(f"Angel One login failed: {session}")
     return smart_api
 
-
 def fetch_ltp(smart_api, symbol, token):
     res = smart_api.ltpData("NSE", symbol, token)
     if not res or not res.get("status"):
         raise RuntimeError(f"LTP fetch failed for {symbol}: {res}")
     return float(res["data"]["ltp"])
-
 
 def fetch_candles(smart_api, token, interval, days_back):
     now = datetime.now(IST)
@@ -152,7 +143,6 @@ def fetch_candles(smart_api, token, interval, days_back):
     for col in ["open", "high", "low", "close"]:
         df[col] = df[col].astype(float)
     return df
-
 
 def compute_levels_and_atr(smart_api):
     daily_df = fetch_candles(smart_api, NIFTY_TOKEN, "ONE_DAY", 10)
