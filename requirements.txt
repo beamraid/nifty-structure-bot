@@ -3,4 +3,7 @@ numpy
 requests
 pyotp
 smartapi-python
+logzero
+websocket-client
 google-genai
+
