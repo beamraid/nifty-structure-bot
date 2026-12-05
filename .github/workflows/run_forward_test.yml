@@ -1,0 +1,59 @@
+name: Nifty 50 180-Day Paper Forward Test
+
+on:
+  schedule:
+    # Runs every 15 minutes during NSE market hours (09:15 - 15:30 IST = 03:45 - 10:00 UTC) Mon-Fri
+    - cron: '*/15 3-10 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nifty-paper-agent-state
+  cancel-in-progress: false
+
+jobs:
+  run-paper-agent:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Nifty Paper Forward-Testing Agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+          ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
+          ANGEL_MPIN: ${{ secrets.ANGEL_MPIN }}
+          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+        run: python nifty_github_test.py
+
+      - name: Commit & Push Updated State
+        run: |
+          git config --local user.email "github-actions[bot]@https://github.com"
+          git config --local user.name "github-actions[bot]"
+          git add state.json
+          if ! git diff --staged --quiet; then
+            git pull --rebase origin main
+            git commit -m "chore: update paper test state [skip ci]"
+            git push origin main
+          else
+            echo "No state changes to commit."
+          fi
