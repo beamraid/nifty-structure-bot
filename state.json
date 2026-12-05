@@ -1,0 +1,16 @@
+{
+  "start_date": "2026-12-05",
+  "days_elapsed": 0,
+  "last_run_date": "",
+  "capital": 100000.0,
+  "peak_capital": 100000.0,
+  "consecutive_losses": 0,
+  "base_lots": 2,
+  "active_position": null,
+  "trade_history": [],
+  "pdh": 25802.65,
+  "pdl": 25457.15,
+  "pdc": 25698.9,
+  "atr_1h": 40.0,
+  "pdr_squeeze": false
+}
