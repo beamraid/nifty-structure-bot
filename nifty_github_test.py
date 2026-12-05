@@ -66,7 +66,6 @@ def calculate_dynamic_lots(state):
     capital = state["capital"]
     peak = max(state["peak_capital"], capital)
     drawdown_pct = ((peak - capital) / peak) * 100.0 if peak > 0 else 0.0
-
     history = state["trade_history"]
     if len(history) >= 10:
         pnls = [t["pnl"] for t in history[-30:]]
@@ -75,7 +74,6 @@ def calculate_dynamic_lots(state):
         ruin_prob = float(np.mean(np.min(sim_equity, axis=1) < (INITIAL_CAPITAL * 0.75)) * 100.0)
     else:
         ruin_prob = 0.0
-
     if state["consecutive_losses"] >= 3 or drawdown_pct >= 12.0 or ruin_prob >= 15.0:
         return 1, f"THROTTLED (Streak:{state['consecutive_losses']}, DD:{drawdown_pct:.1f}%, MC_Risk:{ruin_prob:.1f}%)"
     elif drawdown_pct >= 6.0:
@@ -87,8 +85,8 @@ def send_telegram(message):
     if not TG_TOKEN or not TG_CHAT_ID:
         print("Telegram credentials missing; skipping alert.")
         return
-    api_host = "api." + "telegram.org"
-    url = f"https://{api_host}/bot{TG_TOKEN}/sendMessage"
+    host = "".join(["api", ".", "telegram", ".", "org"])
+    url = f"https://{host}/bot{TG_TOKEN}/sendMessage"
     payload = {
         "chat_id": TG_CHAT_ID,
         "text": message,
@@ -168,17 +166,14 @@ def compute_levels_and_atr(smart_api):
     daily_df = fetch_candles(smart_api, NIFTY_TOKEN, "ONE_DAY", 10)
     if len(daily_df) < 2:
         raise RuntimeError("Insufficient daily candles to compute PDH/PDL.")
-
     today_str = datetime.now(IST).strftime("%Y-%m-%d")
     last_row_date = str(daily_df.iloc[-1]["timestamp"])[:10]
     prev_day = daily_df.iloc[-2] if last_row_date == today_str else daily_df.iloc[-1]
-
     pdh = float(prev_day["high"])
     pdl = float(prev_day["low"])
     pdc = float(prev_day["close"])
     pdr = pdh - pdl
     pdr_squeeze = pdr <= 120.0
-
     hourly_df = fetch_candles(smart_api, NIFTY_TOKEN, "ONE_HOUR", 10)
     if len(hourly_df) >= 15:
         high = hourly_df["high"]
@@ -193,7 +188,6 @@ def compute_levels_and_atr(smart_api):
         atr_1h = max(20.0, min(40.0, round(raw_atr, 2)))
     else:
         atr_1h = 25.0
-
     return pdh, pdl, pdc, pdr, pdr_squeeze, atr_1h
 
 
@@ -208,67 +202,71 @@ def select_option_strike(spot, direction, now_ist):
     return strike, tag
 
 
-def run_agent():
-    now_ist = datetime.now(IST)
-    today_str = now_ist.strftime("%Y-%m-%d")
-    is_manual_test = (GITHUB_EVENT_NAME == "workflow_dispatch")
+def manage_open_position(state, pos, nifty_ltp, now_ist, today_str):
+    direction = pos["direction"]
+    entry_spot = pos["entry_spot"]
+    sl_spot = pos["sl_spot"]
+    tp_spot = pos["tp_spot"]
+    lots = pos["lots"]
+    exit_reason = None
+    if direction == "CE":
+        if nifty_ltp <= sl_spot:
+            exit_reason = "STOP_LOSS"
+        elif nifty_ltp >= tp_spot:
+            exit_reason = "TARGET_HIT"
+    else:
+        if nifty_ltp >= sl_spot:
+            exit_reason = "STOP_LOSS"
+        elif nifty_ltp <= tp_spot:
+            exit_reason = "TARGET_HIT"
+    if now_ist.hour == 15 and now_ist.minute >= 15 and not exit_reason:
+        exit_reason = "EOD_SQUARE_OFF"
+    if not exit_reason:
+        return False
+    delta = 0.65 if "ITM" in pos["strike_tag"] else 0.55
+    spot_move = (nifty_ltp - entry_spot) if direction == "CE" else (entry_spot - nifty_ltp)
+    gross_pnl = spot_move * delta * lots * LOT_SIZE
+    slippage_charges = 60.0 * lots
+    net_pnl = round(gross_pnl - slippage_charges, 2)
+    state["capital"] = round(state["capital"] + net_pnl, 2)
+    state["peak_capital"] = max(state["peak_capital"], state["capital"])
+    state["consecutive_losses"] = 0 if net_pnl > 0 else (state["consecutive_losses"] + 1)
+    state["trade_history"].append({
+        "date": today_str,
+        "setup": pos["setup"],
+        "direction": direction,
+        "strike": pos["strike"],
+        "lots": lots,
+        "entry_spot": entry_spot,
+        "exit_spot": nifty_ltp,
+        "pnl": net_pnl,
+        "reason": exit_reason
+    })
+    state["active_position"] = None
+    exit_msg = (
+        f"🏁 *PAPER EXIT ({exit_reason})*\n"
+        f"• *Contract:* `{pos['strike']} {direction}` ({pos['strike_tag']})\n"
+        f"• *Spot:* `{entry_spot:.2f}` -> `{nifty_ltp:.2f}`\n"
+        f"• *Net P&L:* `₹{net_pnl:+,.2f}` ({lots} lots)\n"
+        f"• *Capital:* `₹{state['capital']:,.2f}` | *Loss Streak:* `{state['consecutive_losses']}`"
+    )
+    send_telegram(exit_msg)
+    return True
 
-    is_closed = (now_ist.weekday() >= 5) or (today_str in NSE_HOLIDAYS)
-    market_open_time = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
-    market_close_time = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
-    in_hours = market_open_time <= now_ist <= market_close_time
 
-    if (is_closed or not in_hours) and not is_manual_test:
-        print(f"[{now_ist.strftime('%Y-%m-%d %H:%M IST')}] Market closed. Exiting cleanly.")
+def evaluate_new_entry(state, nifty_ltp, vix_ltp, session_high, session_low, pdh, pdl, pdr_squeeze, atr_1h, now_ist):
+    is_thursday = (now_ist.weekday() == 3)
+    past_cutoff = is_thursday and (now_ist.hour > 14 or (now_ist.hour == 14 and now_ist.minute >= 15))
+    if state["active_position"] or past_cutoff:
         return
-
-    state = load_state()
-
-    if state["last_run_date"] != today_str and not is_closed:
-        state["days_elapsed"] += 1
-        state["last_run_date"] = today_str
-
-    smart_api = connect_angel()
-    nifty_ltp = fetch_ltp(smart_api, "NIFTY", NIFTY_TOKEN)
-    vix_ltp = fetch_ltp(smart_api, "INDIA VIX", VIX_TOKEN)
-    pdh, pdl, pdc, pdr, pdr_squeeze, atr_1h = compute_levels_and_atr(smart_api)
-
-    state["pdh"] = pdh
-    state["pdl"] = pdl
-    state["pdc"] = pdc
-    state["atr_1h"] = atr_1h
-    state["pdr_squeeze"] = pdr_squeeze
-
-    intra_df = fetch_candles(smart_api, NIFTY_TOKEN, "FIVE_MINUTE", 2)
-    today_candles = intra_df[intra_df["timestamp"].str.startswith(today_str)] if not intra_df.empty else pd.DataFrame()
-
-    session_high = float(today_candles["high"].max()) if not today_candles.empty else nifty_ltp
-    session_low = float(today_candles["low"].min()) if not today_candles.empty else nifty_ltp
-
-    if is_manual_test and (is_closed or not in_hours):
-        lots, throttle_status = calculate_dynamic_lots(state)
-        diag_summary = (
-            f"Spot: {nifty_ltp:.2f} | India VIX: {vix_ltp:.2f}\n"
-            f"PDH: {pdh:.2f} | PDL: {pdl:.2f} | PDR: {pdr:.1f} pts (Squeeze: {pdr_squeeze})\n"
-            f"1H ATR SL: {atr_1h:.1f} pts | Lots: {lots} ({throttle_status})\n"
-            f"Day {state['days_elapsed']}/180 | Capital: ₹{state['capital']:,.2f}"
-        )
-        ai_note = get_gemini_validation(diag_summary)
-        msg = (
-            f"🧪 *NIFTY 180D PAPER AGENT — MANUAL DIAGNOSTIC*\n"
-            f"• *Mode:* 100% Read-Only Paper Test\n"
-            f"• *Nifty 50:* `{nifty_ltp:.2f}` | *VIX:* `{vix_ltp:.2f}`\n"
-            f"• *Levels:* PDH `{pdh:.2f}` | PDL `{pdl:.2f}` | PDR `{pdr:.1f} pts`\n"
-            f"• *1H ATR Stop:* `{atr_1h:.1f} pts` | *Squeeze:* `{pdr_squeeze}`\n"
-            f"• *Sizing:* `{lots} lots` ({throttle_status})\n"
-            f"• *Equity:* `₹{state['capital']:,.2f}` (Day {state['days_elapsed']}/180)\n\n"
-            f"🤖 *Gemini Audit:*\n{ai_note}"
-        )
-        print(msg)
-        send_telegram(msg)
-        save_state(state)
-        smart_api.terminateSession(ANGEL_CLIENT_CODE)
-        return
-
-    pos = state.get("active_position")
-    if pos:
+    signal_dir = None
+    setup_name = None
+    sweep_up = session_high - pdh
+    if 5.0 <= sweep_up <= 45.0 and nifty_ltp <= (pdh - 15.0):
+        signal_dir = "PE"
+        setup_name = f"PDH Liquidity Trap (+{sweep_up:.1f} pt sweep)"
+    sweep_down = pdl - session_low
+    if not signal_dir and 5.0 <= sweep_down <= 45.0 and nifty_ltp >= (pdl + 15.0):
+        signal_dir = "CE"
+        setup_name = f"PDL Liquidity Trap (-{sweep_down:.1f} pt sweep)"
+    if not signal_dir and vix_ltp >= 13.5 and (not pdr_squeeze or vix_ltp >= 15.0):
