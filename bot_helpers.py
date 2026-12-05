@@ -14,7 +14,6 @@ except ImportError:
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
-# Official NSE Trading Holidays (2026)
 NSE_HOLIDAYS = {
     "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
     "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
@@ -29,7 +28,7 @@ def now_ist() -> datetime:
 
 def is_trading_day(dt: datetime = None) -> bool:
     dt = dt or now_ist()
-    if dt.weekday() >= 5:  # Saturday (5) or Sunday (6)
+    if dt.weekday() >= 5:
         return False
     if dt.strftime("%Y-%m-%d") in NSE_HOLIDAYS:
         return False
@@ -50,7 +49,7 @@ def send_telegram(message: str) -> None:
         print("Telegram credentials missing; skipping alert.")
         return
 
-    url = f"https://telegram.org{token}/sendMessage"
+    url = "https://telegram.org" + token + "/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": message[:4000],
@@ -127,7 +126,11 @@ class AngelClient:
         resp = requests.get(url, timeout=25)
         resp.raise_for_status()
         df = pd.DataFrame(resp.json())
-        nifty_opts = df[(df["exch_seg"] == "NFO") & (df["name"] == "NIFTY") & (df["instrumenttype"] == "OPTIDX")].copy()
+        nifty_opts = df[
+            (df["exch_seg"] == "NFO") &
+            (df["name"] == "NIFTY") &
+            (df["instrumenttype"] == "OPTIDX")
+        ].copy()
         nifty_opts["strike_num"] = pd.to_numeric(nifty_opts["strike"], errors="coerce") / 100.0
         nifty_opts["expiry_dt"] = pd.to_datetime(nifty_opts["expiry"], format="%d%b%Y", errors="coerce")
         nifty_opts["lotsize_num"] = pd.to_numeric(nifty_opts["lotsize"], errors="coerce").fillna(65).astype(int)
@@ -135,10 +138,6 @@ class AngelClient:
         return self._scrip_df
 
     def select_option_contract(self, spot_price: float, direction: str, is_expiry_day: bool) -> dict:
-        """
-        Selects nearest weekly NIFTY option contract.
-        On Thursday expiry, shifts 1 strike ITM (50 pts) to protect delta and reduce theta decay.
-        """
         opts = self.load_scrip_master()
         today_date = pd.Timestamp(now_ist().date())
         valid_expiries = sorted(opts[opts["expiry_dt"] >= today_date]["expiry_dt"].unique())
@@ -201,9 +200,6 @@ class AngelClient:
 
 
 def run_weekly_gemini_audit(state: dict) -> str:
-    """
-    Runs Friday 3:45 PM IST AI audit via gemini-3.5-flash-lite with deterministic fallback.
-    """
     history = state.get("trade_history", [])
     recent_trades = history[-25:]
     total_trades = len(history)
