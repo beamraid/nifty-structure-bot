@@ -1,173 +1,248 @@
 import os
 import json
-import pyotp
+import time
+import math
 import requests
-import numpy as np
+import pyotp
 import pandas as pd
-from datetime import datetime, timedelta
-import pytz
+import numpy as np
+from datetime import datetime, timedelta, timezone
 from SmartApi import SmartConnect
-from google import genai
-from google.genai import types
 
-IST = pytz.timezone("Asia/Kolkata")
-STATE_FILE = "state.json"
+try:
+    from google import genai
+except ImportError:
+    genai = None
 
-NIFTY_TOKEN = "99926000"
-VIX_TOKEN = "99926017"
-LOT_SIZE = 75
-INITIAL_CAPITAL = 100000.0
+IST = timezone(timedelta(hours=5, minutes=30))
 
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-TG_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-ANGEL_API_KEY = os.environ.get("ANGEL_API_KEY", "").strip()
-ANGEL_CLIENT_CODE = os.environ.get("ANGEL_CLIENT_CODE", "").strip()
-ANGEL_MPIN = os.environ.get("ANGEL_MPIN", "").strip()
-ANGEL_TOTP_SECRET = os.environ.get("ANGEL_TOTP_SECRET", "").strip()
+# Official NSE Trading Holidays (2026) - Add 2027 dates in Jan 2027
+NSE_HOLIDAYS = {
+    "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
+    "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
+    "2026-06-26", "2026-09-14", "2026-10-02", "2026-10-20",
+    "2026-11-10", "2026-11-24", "2026-12-25"
+}
 
-def load_state():
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r") as f:
-            return json.load(f)
-    return {
-        "start_date": datetime.now(IST).strftime("%Y-%m-%d"),
-        "days_elapsed": 0,
-        "last_run_date": "",
-        "capital": INITIAL_CAPITAL,
-        "peak_capital": INITIAL_CAPITAL,
-        "consecutive_losses": 0,
-        "base_lots": 2,
-        "active_position": None,
-        "trade_history": [],
-        "pdh": None,
-        "pdl": None,
-        "pdc": None,
-        "atr_1h": 25.0,
-        "pdr_squeeze": False
-    }
 
-def save_state(state):
-    with open(STATE_FILE, "w") as f:
-        json.dump(state, f, indent=2)
+def now_ist() -> datetime:
+    return datetime.now(IST)
 
-def calculate_dynamic_lots(state):
-    capital = state["capital"]
-    peak = max(state["peak_capital"], capital)
-    drawdown_pct = ((peak - capital) / peak) * 100.0 if peak > 0 else 0.0
-    history = state["trade_history"]
-    if len(history) >= 10:
-        pnls = [t["pnl"] for t in history[-30:]]
-        sim_paths = np.random.choice(pnls, size=(500, 20), replace=True)
-        sim_equity = capital + np.cumsum(sim_paths, axis=1)
-        ruin_prob = float(np.mean(np.min(sim_equity, axis=1) < (INITIAL_CAPITAL * 0.75)) * 100.0)
-    else:
-        ruin_prob = 0.0
-    if state["consecutive_losses"] >= 3 or drawdown_pct >= 12.0 or ruin_prob >= 15.0:
-        return 1, f"THROTTLED (Streak:{state['consecutive_losses']}, DD:{drawdown_pct:.1f}%, MC_Risk:{ruin_prob:.1f}%)"
-    elif drawdown_pct >= 6.0:
-        return 1, f"DEFENSIVE (DD:{drawdown_pct:.1f}%)"
-    return state["base_lots"], f"NORMAL (DD:{drawdown_pct:.1f}%, MC_Risk:{ruin_prob:.1f}%)"
 
-def send_telegram(message):
-    if not TG_TOKEN or not TG_CHAT_ID:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is empty!")
-    host = "api" + ".telegram.org"
-    url = f"https://{host}/bot{TG_TOKEN}/sendMessage"
+def is_trading_day(dt: datetime = None) -> bool:
+    dt = dt or now_ist()
+    if dt.weekday() >= 5:  # Saturday (5) or Sunday (6)
+        return False
+    if dt.strftime("%Y-%m-%d") in NSE_HOLIDAYS:
+        return False
+    return True
+
+
+def atomic_write_json(filepath: str, data: dict) -> None:
+    tmp_path = f"{filepath}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp_path, filepath)
+
+
+def send_telegram(message: str) -> None:
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        print("Telegram credentials missing; skipping alert.")
+        return
+
+    url = f"https://telegram.org{token}/sendMessage"
+    # Always send clean plain text first to avoid Markdown/HTML entity crashes
     payload = {
-        "chat_id": TG_CHAT_ID,
-        "text": message,
-        "parse_mode": "Markdown"
+        "chat_id": chat_id,
+        "text": message[:4000],
+        "disable_web_page_preview": True
     }
-    r = requests.post(url, json=payload, timeout=15)
-    if not r.ok:
-        print(f"Markdown send failed ({r.status_code}): {r.text} — retrying plain text...")
-        payload.pop("parse_mode")
-        r = requests.post(url, json=payload, timeout=15)
-        if not r.ok:
-            raise RuntimeError(f"Telegram rejected message ({r.status_code}): {r.text}")
-    print("Telegram alert sent successfully.")
+    for attempt in range(3):
+        try:
+            resp = requests.post(url, json=payload, timeout=12)
+            if resp.status_code == 200:
+                return
+            print(f"Telegram HTTP {resp.status_code}: {resp.text}")
+        except Exception as e:
+            print(f"Telegram error (attempt {attempt + 1}): {e}")
+        time.sleep(2)
 
-def get_gemini_validation(context_summary):
-    if not GEMINI_API_KEY:
-        return "Gemini key missing; rule-based signal approved."
+
+class AngelClient:
+    NIFTY_SPOT_TOKEN = "99926000"
+    INDIA_VIX_TOKEN = "99926017"
+
+    def __init__(self):
+        self.api_key = os.environ["ANGEL_API_KEY"].strip()
+        self.client_code = os.environ["ANGEL_CLIENT_CODE"].strip()
+        self.mpin = os.environ["ANGEL_MPIN"].strip()
+        self.totp_secret = os.environ["ANGEL_TOTP_SECRET"].strip()
+        self.smart_api = SmartConnect(api_key=self.api_key)
+        self._scrip_df = None
+
+    def login(self) -> None:
+        for attempt in range(3):
+            try:
+                totp = pyotp.TOTP(self.totp_secret).now()
+                session = self.smart_api.generateSession(self.client_code, self.mpin, totp)
+                if session and session.get("status"):
+                    return
+                raise RuntimeError(f"Angel login failed: {session}")
+            except Exception as e:
+                if attempt == 2:
+                    raise
+                print(f"Login retry {attempt + 1} after error: {e}")
+                time.sleep(5)
+
+    def fetch_candles(self, exchange: str, token: str, interval: str, days_back: int) -> pd.DataFrame:
+        to_dt = now_ist()
+        from_dt = to_dt - timedelta(days=days_back)
+        params = {
+            "exchange": exchange,
+            "symboltoken": token,
+            "interval": interval,
+            "fromdate": from_dt.strftime("%Y-%m-%d 09:15"),
+            "todate": to_dt.strftime("%Y-%m-%d %H:%M")
+        }
+        for attempt in range(3):
+            try:
+                res = self.smart_api.getCandleData(params)
+                if res and res.get("status") and res.get("data"):
+                    df = pd.DataFrame(
+                        res["data"],
+                        columns=["timestamp", "open", "high", "low", "close", "volume"]
+                    )
+                    df["timestamp"] = pd.to_datetime(df["timestamp"])
+                    for col in ["open", "high", "low", "close", "volume"]:
+                        df[col] = pd.to_numeric(df[col], errors="coerce")
+                    return df.dropna(subset=["open", "high", "low", "close"]).reset_index(drop=True)
+            except Exception as e:
+                print(f"Candle fetch retry {attempt + 1} ({interval}): {e}")
+            time.sleep(4)
+        return pd.DataFrame()
+
+    def load_scrip_master(self) -> pd.DataFrame:
+        if self._scrip_df is not None:
+            return self._scrip_df
+        url = "https://angelbroking.com"
+        resp = requests.get(url, timeout=25)
+        resp.raise_for_status()
+        df = pd.DataFrame(resp.json())
+        nifty_opts = df[(df["exch_seg"] == "NFO") & (df["name"] == "NIFTY") & (df["instrumenttype"] == "OPTIDX")].copy()
+        nifty_opts["strike_num"] = pd.to_numeric(nifty_opts["strike"], errors="coerce") / 100.0
+        nifty_opts["expiry_dt"] = pd.to_datetime(nifty_opts["expiry"], format="%d%b%Y", errors="coerce")
+        nifty_opts["lotsize_num"] = pd.to_numeric(nifty_opts["lotsize"], errors="coerce").fillna(65).astype(int)
+        self._scrip_df = nifty_opts.dropna(subset=["strike_num", "expiry_dt"])
+        return self._scrip_df
+
+    def select_option_contract(self, spot_price: float, direction: str, is_expiry_day: bool) -> dict:
+        """
+        Selects nearest weekly NIFTY option contract.
+        On Thursday expiry, shifts 1 strike ITM (50 pts) to protect delta and reduce theta decay.
+        """
+        opts = self.load_scrip_master()
+        today_date = pd.Timestamp(now_ist().date())
+        valid_expiries = sorted(opts[opts["expiry_dt"] >= today_date]["expiry_dt"].unique())
+        if not valid_expiries:
+            raise RuntimeError("No active NIFTY weekly expiries found in ScripMaster.")
+
+        target_expiry = valid_expiries[0]
+        atm_strike = round(spot_price / 50.0) * 50.0
+
+        if direction == "LONG":
+            opt_type = "CE"
+            strike = atm_strike - 50.0 if is_expiry_day else atm_strike
+        else:
+            opt_type = "PE"
+            strike = atm_strike + 50.0 if is_expiry_day else atm_strike
+
+        match = opts[
+            (opts["expiry_dt"] == target_expiry) &
+            (opts["strike_num"] == strike) &
+            (opts["symbol"].str.endswith(opt_type))
+        ]
+        if match.empty:
+            raise RuntimeError(f"Contract not found for NIFTY {strike} {opt_type} ({target_expiry.date()})")
+
+        row = match.iloc[0]
+        token = str(row["token"])
+        symbol = str(row["symbol"])
+        lot_size = int(row["lotsize_num"])
+
+        quote = self.smart_api.getMarketData("FULL", {"NFO": [token]})
+        fetched = quote.get("data", {}).get("fetched", [])
+        if not fetched:
+            raise RuntimeError(f"No live market quote returned for {symbol}")
+
+        q = fetched[0]
+        ltp = float(q.get("ltp", 0.0))
+        depth = q.get("depth", {})
+        best_bid = float(depth.get("buy", [{}])[0].get("price", ltp))
+        best_ask = float(depth.get("sell", [{}])[0].get("price", ltp))
+        spread = max(0.0, best_ask - best_bid)
+
+        return {
+            "token": token,
+            "symbol": symbol,
+            "strike": strike,
+            "opt_type": opt_type,
+            "expiry": target_expiry.strftime("%Y-%m-%d"),
+            "lot_size": lot_size,
+            "ltp": ltp,
+            "bid": best_bid,
+            "ask": best_ask,
+            "spread": spread
+        }
+
+    def get_option_ltp(self, token: str) -> float:
+        res = self.smart_api.ltpData("NFO", "", token)
+        if res and res.get("status") and res.get("data"):
+            return float(res["data"]["ltp"])
+        raise RuntimeError(f"Failed to fetch LTP for option token {token}")
+
+
+def run_weekly_gemini_audit(state: dict) -> str:
+    """
+    Runs Friday 3:45 PM IST AI audit via gemini-3.5-flash-lite with deterministic fallback.
+    """
+    history = state.get("trade_history", [])
+    recent_trades = history[-25:]
+    total_trades = len(history)
+    wins = [t for t in history if t.get("net_pnl", 0) > 0]
+    win_rate = (len(wins) / total_trades * 100.0) if total_trades > 0 else 0.0
+    roi_pct = ((state["current_capital"] - state["initial_capital"]) / state["initial_capital"]) * 100.0
+
+    summary_block = (
+        f"WEEKLY STRATEGY AUDIT (v2.1 Wave-Liquidity)\n"
+        f"Day: {state['day_count']}/180 | Capital: Rs {state['current_capital']:,.2f} ({roi_pct:+.2f}%)\n"
+        f"Peak Capital: Rs {state['peak_capital']:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%\n"
+        f"Risk Tier: {state['risk_tier']} | Total Trades: {total_trades} | Win Rate: {win_rate:.1f}%"
+    )
+
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if genai is None or not api_key:
+        return summary_block + "\n(Deterministic audit: Gemini API key not configured.)"
+
+    prompt = (
+        "You are a quantitative risk auditor reviewing a Nifty 50 algorithmic paper-trading bot "
+        "(v2.1 Wave-Liquidity: Engine A Wave-3/5 Impulse Breakouts vs Engine B Wave-2/4 Fib-Camarilla Reversals). "
+        "Analyze the state and recent trade history below in under 180 words plain text (no markdown tables). "
+        "Evaluate: (1) Engine A vs Engine B expectancy, (2) Drawdown proximity to the 10%/15% circuit breakers, "
+        "and (3) One concrete threshold observation.\n\n"
+        f"STATE SUMMARY:\n{summary_block}\n\n"
+        f"RECENT TRADES JSON:\n{json.dumps(recent_trades)}"
+    )
+
     try:
-        client = genai.Client(api_key=GEMINI_API_KEY)
-        prompt = (
-            "You are a quantitative Nifty 50 options risk auditor. "
-            "Review this intraday paper-trade snapshot in 3 concise bullet points "
-            "(Setup Quality, Trap/Breakout Alignment, Key Risk):\n\n"
-            f"{context_summary}"
-        )
+        client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                temperature=0.2,
-                max_output_tokens=220
-            )
+            contents=prompt
         )
-        return response.text.strip()
+        if response and response.text:
+            return f"{summary_block}\n\nAI AUDITOR NOTES:\n{response.text.strip()}"
     except Exception as e:
-        return f"Gemini audit unavailable ({e}); proceeding on deterministic rules."
+        print(f"Gemini audit failed, using fallback: {e}")
 
-def connect_angel():
-    smart_api = SmartConnect(api_key=ANGEL_API_KEY)
-    totp = pyotp.TOTP(ANGEL_TOTP_SECRET).now()
-    session = smart_api.generateSession(ANGEL_CLIENT_CODE, ANGEL_MPIN, totp)
-    if not session.get("status"):
-        raise RuntimeError(f"Angel One login failed: {session}")
-    return smart_api
-
-def fetch_ltp(smart_api, symbol, token):
-    res = smart_api.ltpData("NSE", symbol, token)
-    if not res or not res.get("status"):
-        raise RuntimeError(f"LTP fetch failed for {symbol}: {res}")
-    return float(res["data"]["ltp"])
-
-def fetch_candles(smart_api, token, interval, days_back):
-    now = datetime.now(IST)
-    from_dt = (now - timedelta(days=days_back)).strftime("%Y-%m-%d 09:15")
-    to_dt = now.strftime("%Y-%m-%d %H:%M")
-    params = {
-        "exchange": "NSE",
-        "symboltoken": token,
-        "interval": interval,
-        "fromdate": from_dt,
-        "todate": to_dt
-    }
-    res = smart_api.getCandleData(params)
-    if not res or not res.get("status") or not res.get("data"):
-        return pd.DataFrame()
-    df = pd.DataFrame(res["data"], columns=["timestamp", "open", "high", "low", "close", "volume"])
-    for col in ["open", "high", "low", "close"]:
-        df[col] = df[col].astype(float)
-    return df
-
-def compute_levels_and_atr(smart_api):
-    daily_df = fetch_candles(smart_api, NIFTY_TOKEN, "ONE_DAY", 10)
-    if len(daily_df) < 2:
-        raise RuntimeError("Insufficient daily candles to compute PDH/PDL.")
-    today_str = datetime.now(IST).strftime("%Y-%m-%d")
-    last_row_date = str(daily_df.iloc[-1]["timestamp"])[:10]
-    prev_day = daily_df.iloc[-2] if last_row_date == today_str else daily_df.iloc[-1]
-    pdh = float(prev_day["high"])
-    pdl = float(prev_day["low"])
-    pdc = float(prev_day["close"])
-    pdr = pdh - pdl
-    pdr_squeeze = pdr <= 120.0
-    hourly_df = fetch_candles(smart_api, NIFTY_TOKEN, "ONE_HOUR", 10)
-    if len(hourly_df) >= 15:
-        high = hourly_df["high"]
-        low = hourly_df["low"]
-        prev_close = hourly_df["close"].shift(1)
-        tr = pd.concat([
-            high - low,
-            (high - prev_close).abs(),
-            (low - prev_close).abs()
-        ], axis=1).max(axis=1)
-        raw_atr = float(tr.rolling(14).mean().iloc[-1])
-        atr_1h = max(20.0, min(40.0, round(raw_atr, 2)))
-    else:
-        atr_1h = 25.0
-    return pdh, pdl, pdc, pdr, pdr_squeeze, atr_1h
