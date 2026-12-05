@@ -15,7 +15,7 @@ from bot_helpers import (
 
 STATE_FILE = "state.json"
 MAX_LOTS_CAP = 10
-SLIPPAGE_PCT = 0.004  # 0.4% simulated execution slippage per leg
+SLIPPAGE_PCT = 0.004
 
 
 def load_state() -> dict:
@@ -44,10 +44,6 @@ def compute_camarilla_cpr(high: float, low: float, close: float) -> dict:
 
 
 def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
-    """
-    Computes 3-Month (63d), 1-Month (21d), and 1-Week (5d) Camarilla/CPR shelves
-    plus algorithmic ZigZag (1.2% swing) Elliott Wave Fibonacci retracements.
-    """
     df = daily_df.copy()
     today_str = now_ist().strftime("%Y-%m-%d")
     hist = df[df["timestamp"].dt.strftime("%Y-%m-%d") < today_str].reset_index(drop=True)
@@ -62,7 +58,6 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
     monthly = compute_camarilla_cpr(m_slice["high"].max(), m_slice["low"].min(), m_slice["close"].iloc[-1])
     quarterly = compute_camarilla_cpr(q_slice["high"].max(), q_slice["low"].min(), q_slice["close"].iloc[-1])
 
-    # Algorithmic ZigZag (1.2% swing threshold) on last 75 daily bars to locate active impulse leg
     zz_df = hist.tail(75).reset_index(drop=True)
     pivots = []
     trend = 0
@@ -107,7 +102,6 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
             for r in fib_ratios:
                 fib_levels.append(round(p2_val + leg * r, 2))
 
-    # Build institutional Camarilla shelf list for ±150 pt Fib confluence checks
     cam_shelves = [
         weekly["cam_s3"], weekly["cam_r3"], weekly["cam_s4"], weekly["cam_r4"],
         monthly["cam_s3"], monthly["cam_r3"], monthly["cam_s4"], monthly["cam_r4"],
@@ -156,7 +150,6 @@ def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
     dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
     df["adx14"] = dx.rolling(14).mean()
 
-    # 4-Hour Candle Overlap Ratio (Wave-B chop detector)
     recent4 = df.tail(4)
     total_range = recent4["high"].max() - recent4["low"].min()
     sum_bars = (recent4["high"] - recent4["low"]).sum()
@@ -173,12 +166,6 @@ def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
 
 
 def evaluate_risk_governor(state: dict) -> tuple:
-    """
-    Two-tier equity drawdown & loss-streak circuit breaker:
-      - Base: 5.2% risk
-      - DD >= 10% or 2 losses: 3.0% risk
-      - DD >= 15% or >= 3 losses: 1.5% risk
-    """
     cap = state["current_capital"]
     peak = max(state["peak_capital"], cap)
     state["peak_capital"] = round(peak, 2)
@@ -269,3 +256,25 @@ def run_agent() -> None:
 
     cur_time = now_dt.time()
     if cur_time < dt_time(9, 15) or cur_time > dt_time(16, 15):
+        print(f"[{now_dt.strftime('%H:%M IST')}] Outside market/audit window. Exiting.")
+        return
+
+    state = load_state()
+    today_str = now_dt.strftime("%Y-%m-%d")
+
+    if state["daily_stats"].get("date") != today_str:
+        state["day_count"] = state.get("day_count", 0) + 1
+        state["daily_stats"] = {
+            "date": today_str,
+            "day_start_capital": state["current_capital"],
+            "trades_taken": 0,
+            "daily_pnl": 0.0,
+            "daily_loss_lock": False,
+            "eod_scorecard_sent": False,
+            "weekly_audit_sent": False
+        }
+        state["last_loss_ts"] = None
+
+    client = AngelClient()
+    client.login()
+
