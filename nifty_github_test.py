@@ -39,7 +39,6 @@ ANGEL_MPIN = os.environ.get("ANGEL_MPIN", "").strip()
 ANGEL_TOTP_SECRET = os.environ.get("ANGEL_TOTP_SECRET", "").strip()
 GITHUB_EVENT_NAME = os.environ.get("GITHUB_EVENT_NAME", "schedule")
 
-
 # ==========================================
 # STATE MANAGEMENT & MONTE CARLO THROTTLE
 # ==========================================
@@ -64,11 +63,9 @@ def load_state():
         "pdr_squeeze": False
     }
 
-
 def save_state(state):
     with open(STATE_FILE, "w") as f:
         json.dump(state, f, indent=2)
-
 
 def calculate_dynamic_lots(state):
     """Monte Carlo drawdown & 3-loss streak lot throttling."""
@@ -91,7 +88,6 @@ def calculate_dynamic_lots(state):
         return 1, f"DEFENSIVE (DD:{drawdown_pct:.1f}%)"
     return state["base_lots"], f"NORMAL (DD:{drawdown_pct:.1f}%, MC_Risk:{ruin_prob:.1f}%)"
 
-
 # ==========================================
 # TELEGRAM & GEMINI HELPERS
 # ==========================================
@@ -111,7 +107,6 @@ def send_telegram(message):
             print(f"Telegram API error: {r.text}")
     except Exception as e:
         print(f"Telegram send exception: {e}")
-
 
 def get_gemini_validation(context_summary):
     """Uses Gemini Flash via google-genai SDK to audit trade setup."""
@@ -137,7 +132,6 @@ def get_gemini_validation(context_summary):
     except Exception as e:
         return f"Gemini audit unavailable ({e}); proceeding on deterministic rules."
 
-
 # ==========================================
 # ANGEL ONE SMARTAPI DATA ENGINE (READ-ONLY)
 # ==========================================
@@ -149,13 +143,11 @@ def connect_angel():
         raise RuntimeError(f"Angel One login failed: {session}")
     return smart_api
 
-
 def fetch_ltp(smart_api, symbol, token):
     res = smart_api.ltpData("NSE", symbol, token)
     if not res or not res.get("status"):
         raise RuntimeError(f"LTP fetch failed for {symbol}: {res}")
     return float(res["data"]["ltp"])
-
 
 def fetch_candles(smart_api, token, interval, days_back):
     now = datetime.now(IST)
@@ -175,7 +167,6 @@ def fetch_candles(smart_api, token, interval, days_back):
     for col in ["open", "high", "low", "close"]:
         df[col] = df[col].astype(float)
     return df
-
 
 def compute_levels_and_atr(smart_api):
     daily_df = fetch_candles(smart_api, NIFTY_TOKEN, "ONE_DAY", 10)
@@ -209,7 +200,6 @@ def compute_levels_and_atr(smart_api):
 
     return pdh, pdl, pdc, pdr, pdr_squeeze, atr_1h
 
-
 # ==========================================
 # STRIKE SELECTION & PAPER EXECUTION
 # ==========================================
@@ -223,7 +213,6 @@ def select_option_strike(spot, direction, now_ist):
         strike = atm + 50 if is_thursday else atm
     tag = "1-Strike ITM (Expiry)" if is_thursday else "ATM"
     return strike, tag
-
 
 def run_agent():
     now_ist = datetime.now(IST)
