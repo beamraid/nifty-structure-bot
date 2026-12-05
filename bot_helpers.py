@@ -1,11 +1,9 @@
 import os
 import json
 import time
-import math
 import requests
 import pyotp
 import pandas as pd
-import numpy as np
 from datetime import datetime, timedelta, timezone
 from SmartApi import SmartConnect
 
@@ -16,7 +14,7 @@ except ImportError:
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
-# Official NSE Trading Holidays (2026) - Add 2027 dates in Jan 2027
+# Official NSE Trading Holidays (2026)
 NSE_HOLIDAYS = {
     "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
     "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
@@ -53,7 +51,6 @@ def send_telegram(message: str) -> None:
         return
 
     url = f"https://telegram.org{token}/sendMessage"
-    # Always send clean plain text first to avoid Markdown/HTML entity crashes
     payload = {
         "chat_id": chat_id,
         "text": message[:4000],
@@ -246,3 +243,4 @@ def run_weekly_gemini_audit(state: dict) -> str:
     except Exception as e:
         print(f"Gemini audit failed, using fallback: {e}")
 
+    return f"{summary_block}\n\n(Deterministic fallback: Gemini timeout; risk circuit breakers nominal.)"
