@@ -2,7 +2,7 @@ name: Nifty 50 180-Day Paper Forward Test
 
 on:
   schedule:
-    # Runs every 15 minutes during NSE market hours (09:15 - 15:30 IST = 03:45 - 10:00 UTC) Mon-Fri
+    # Runs every 15 minutes during NSE market hours (09:15 - 15:45 IST = 03:45 - 10:15 UTC) Mon-Fri
     - cron: '*/15 3-10 * * 1-5'
   workflow_dispatch:
 
@@ -19,12 +19,12 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: main
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
           cache: 'pip'
