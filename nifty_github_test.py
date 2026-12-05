@@ -1,157 +1,271 @@
 import os
-from datetime import datetime
+import json
+import math
 import pandas as pd
+import numpy as np
+from datetime import datetime, time as dt_time
 from bot_helpers import (
-    IST, NIFTY_TOKEN, VIX_TOKEN, LOT_SIZE, INITIAL_CAPITAL, ANGEL_CLIENT_CODE,
-    load_state, save_state, calculate_dynamic_lots,
-    send_telegram, get_gemini_validation, connect_angel,
-    fetch_ltp, fetch_candles, compute_levels_and_atr
+    AngelClient,
+    now_ist,
+    is_trading_day,
+    atomic_write_json,
+    send_telegram,
+    run_weekly_gemini_audit
 )
 
-NSE_HOLIDAYS = {
-    "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
-    "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
-    "2026-06-26", "2026-09-14", "2026-10-02", "2026-10-20",
-    "2026-11-10", "2026-11-24", "2026-12-25"
-}
+STATE_FILE = "state.json"
+MAX_LOTS_CAP = 10
+SLIPPAGE_PCT = 0.004  # 0.4% simulated execution slippage per leg
 
-GITHUB_EVENT_NAME = os.environ.get("GITHUB_EVENT_NAME", "schedule")
 
-def select_option_strike(spot, direction, now_ist):
-    atm = round(spot / 50.0) * 50
-    is_thu = (now_ist.weekday() == 3)
-    strike = (atm - 50 if is_thu else atm) if direction == "CE" else (atm + 50 if is_thu else atm)
-    return strike, ("1-Strike ITM (Expiry)" if is_thu else "ATM")
+def load_state() -> dict:
+    if not os.path.exists(STATE_FILE):
+        raise FileNotFoundError("state.json not found in repository root.")
+    with open(STATE_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
 
-def manage_open_position(state, pos, nifty_ltp, now_ist, today_str):
-    d, entry, sl, tp, lots = pos["direction"], pos["entry_spot"], pos["sl_spot"], pos["tp_spot"], pos["lots"]
-    reason = None
-    if d == "CE":
-        reason = "STOP_LOSS" if nifty_ltp <= sl else ("TARGET_HIT" if nifty_ltp >= tp else None)
-    else:
-        reason = "STOP_LOSS" if nifty_ltp >= sl else ("TARGET_HIT" if nifty_ltp <= tp else None)
-    if now_ist.hour == 15 and now_ist.minute >= 15 and not reason:
-        reason = "EOD_SQUARE_OFF"
-    if not reason:
-        return False
-    delta = 0.65 if "ITM" in pos["strike_tag"] else 0.55
-    move = (nifty_ltp - entry) if d == "CE" else (entry - nifty_ltp)
-    net_pnl = round((move * delta * lots * LOT_SIZE) - (60.0 * lots), 2)
-    state["capital"] = round(state["capital"] + net_pnl, 2)
-    state["peak_capital"] = max(state["peak_capital"], state["capital"])
-    state["consecutive_losses"] = 0 if net_pnl > 0 else (state["consecutive_losses"] + 1)
-    state["trade_history"].append({
-        "date": today_str, "setup": pos["setup"], "direction": d, "strike": pos["strike"],
-        "lots": lots, "entry_spot": entry, "exit_spot": nifty_ltp, "pnl": net_pnl, "reason": reason
-    })
-    state["active_position"] = None
-    send_telegram(
-        f"[PAPER EXIT - {reason}]\n"
-        f"- Contract: {pos['strike']} {d} ({pos['strike_tag']})\n"
-        f"- Spot: {entry:.2f} -> {nifty_ltp:.2f} | Net P&L: Rs.{net_pnl:+,.2f} ({lots} lots)\n"
-        f"- Capital: Rs.{state['capital']:,.2f} | Loss Streak: {state['consecutive_losses']}"
-    )
-    return True
 
-def evaluate_new_entry(state, nifty_ltp, vix_ltp, s_high, s_low, pdh, pdl, squeeze, atr_1h, now_ist):
-    is_thu = (now_ist.weekday() == 3)
-    past_cutoff = is_thu and (now_ist.hour > 14 or (now_ist.hour == 14 and now_ist.minute >= 15))
-    if state["active_position"] or past_cutoff or now_ist.hour >= 15:
-        return
-    sig, setup = None, None
-    if 5.0 <= (s_high - pdh) <= 45.0 and nifty_ltp <= (pdh - 15.0):
-        sig, setup = "PE", f"PDH Liquidity Trap (+{s_high - pdh:.1f} pt sweep)"
-    elif 5.0 <= (pdl - s_low) <= 45.0 and nifty_ltp >= (pdl + 15.0):
-        sig, setup = "CE", f"PDL Liquidity Trap (-{pdl - s_low:.1f} pt sweep)"
-    elif vix_ltp >= 13.5 and (not squeeze or vix_ltp >= 15.0):
-        if nifty_ltp >= (pdh + 25.0):
-            sig, setup = "CE", f"High-VIX Breakout (VIX {vix_ltp:.2f})"
-        elif nifty_ltp <= (pdl - 25.0):
-            sig, setup = "PE", f"High-VIX Breakdown (VIX {vix_ltp:.2f})"
-    if not sig:
-        return
-    lots, note = calculate_dynamic_lots(state)
-    strike, tag = select_option_strike(nifty_ltp, sig, now_ist)
-    sl = round(nifty_ltp - atr_1h, 2) if sig == "CE" else round(nifty_ltp + atr_1h, 2)
-    tp = round(nifty_ltp + (atr_1h * 2.0), 2) if sig == "CE" else round(nifty_ltp - (atr_1h * 2.0), 2)
-    audit = get_gemini_validation(f"{setup} | {sig} @ {nifty_ltp:.2f} | PDH {pdh:.2f}, PDL {pdl:.2f}, VIX {vix_ltp:.2f}, SL {sl}, TP {tp}, Lots {lots}")
-    state["active_position"] = {
-        "entry_time": now_ist.strftime("%Y-%m-%d %H:%M"), "setup": setup, "direction": sig,
-        "strike": strike, "strike_tag": tag, "lots": lots, "entry_spot": nifty_ltp, "sl_spot": sl, "tp_spot": tp
+def compute_camarilla_cpr(high: float, low: float, close: float) -> dict:
+    rng = high - low
+    pivot = (high + low + close) / 3.0
+    bc = (high + low) / 2.0
+    tc = (pivot - bc) + pivot
+    return {
+        "pivot": round(pivot, 2),
+        "tc": round(max(tc, bc), 2),
+        "bc": round(min(tc, bc), 2),
+        "cam_r3": round(close + rng * 1.1 / 4.0, 2),
+        "cam_r4": round(close + rng * 1.1 / 2.0, 2),
+        "cam_s3": round(close - rng * 1.1 / 4.0, 2),
+        "cam_s4": round(close - rng * 1.1 / 2.0, 2),
+        "high": round(high, 2),
+        "low": round(low, 2)
     }
+
+
+def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
+    """
+    Computes 3-Month (63d), 1-Month (21d), and 1-Week (5d) Camarilla/CPR shelves
+    plus algorithmic ZigZag (1.2% swing) Elliott Wave Fibonacci retracements.
+    """
+    df = daily_df.copy()
+    today_str = now_ist().strftime("%Y-%m-%d")
+    hist = df[df["timestamp"].dt.strftime("%Y-%m-%d") < today_str].reset_index(drop=True)
+    if len(hist) < 65:
+        hist = df.iloc[:-1].reset_index(drop=True)
+
+    w_slice = hist.tail(5)
+    m_slice = hist.tail(21)
+    q_slice = hist.tail(63)
+
+    weekly = compute_camarilla_cpr(w_slice["high"].max(), w_slice["low"].min(), w_slice["close"].iloc[-1])
+    monthly = compute_camarilla_cpr(m_slice["high"].max(), m_slice["low"].min(), m_slice["close"].iloc[-1])
+    quarterly = compute_camarilla_cpr(q_slice["high"].max(), q_slice["low"].min(), q_slice["close"].iloc[-1])
+
+    # Algorithmic ZigZag (1.2% swing threshold) on last 75 daily bars to locate active impulse leg
+    zz_df = hist.tail(75).reset_index(drop=True)
+    pivots = []
+    trend = 0
+    last_pivot_price = float(zz_df["close"].iloc[0])
+    last_pivot_idx = 0
+
+    for i in range(1, len(zz_df)):
+        h = float(zz_df["high"].iloc[i])
+        l = float(zz_df["low"].iloc[i])
+        if trend >= 0:
+            if h > last_pivot_price:
+                last_pivot_price = h
+                last_pivot_idx = i
+            elif (last_pivot_price - l) / last_pivot_price >= 0.012:
+                pivots.append(("HIGH", last_pivot_idx, last_pivot_price))
+                trend = -1
+                last_pivot_price = l
+                last_pivot_idx = i
+        if trend <= 0:
+            if l < last_pivot_price:
+                last_pivot_price = l
+                last_pivot_idx = i
+            elif (h - last_pivot_price) / last_pivot_price >= 0.012:
+                pivots.append(("LOW", last_pivot_idx, last_pivot_price))
+                trend = 1
+                last_pivot_price = h
+                last_pivot_idx = i
+
+    fib_levels = []
+    impulse_dir = "NEUTRAL"
+    fib_ratios = [0.236, 0.382, 0.500, 0.618]
+    if len(pivots) >= 2:
+        p1_type, _, p1_val = pivots[-2]
+        p2_type, _, p2_val = pivots[-1]
+        leg = abs(p2_val - p1_val)
+        if p1_type == "LOW" and p2_type == "HIGH":
+            impulse_dir = "UP"
+            for r in fib_ratios:
+                fib_levels.append(round(p2_val - leg * r, 2))
+        elif p1_type == "HIGH" and p2_type == "LOW":
+            impulse_dir = "DOWN"
+            for r in fib_ratios:
+                fib_levels.append(round(p2_val + leg * r, 2))
+
+    # Build institutional Camarilla shelf list for ±150 pt Fib confluence checks
+    cam_shelves = [
+        weekly["cam_s3"], weekly["cam_r3"], weekly["cam_s4"], weekly["cam_r4"],
+        monthly["cam_s3"], monthly["cam_r3"], monthly["cam_s4"], monthly["cam_r4"],
+        quarterly["cam_s3"], quarterly["cam_r3"], quarterly["pivot"], monthly["pivot"]
+    ]
+
+    confluence_zones = []
+    for f in fib_levels:
+        if any(abs(f - shelf) <= 150.0 for shelf in cam_shelves):
+            confluence_zones.append(f)
+
+    return {
+        "weekly": weekly,
+        "monthly": monthly,
+        "quarterly": quarterly,
+        "impulse_dir": impulse_dir,
+        "fib_levels": fib_levels,
+        "confluence_zones": confluence_zones
+    }
+
+
+def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
+    df = df_1h.copy()
+    prev_close = df["close"].shift(1)
+    tr = pd.concat([
+        df["high"] - df["low"],
+        (df["high"] - prev_close).abs(),
+        (df["low"] - prev_close).abs()
+    ], axis=1).max(axis=1)
+    df["atr14"] = tr.rolling(14).mean()
+    df["ema9"] = df["close"].ewm(span=9, adjust=False).mean()
+
+    delta = df["close"].diff()
+    gain = delta.clip(lower=0).rolling(14).mean()
+    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    rs = gain / loss.replace(0, np.nan)
+    df["rsi14"] = 100.0 - (100.0 / (1.0 + rs))
+
+    up_move = df["high"].diff()
+    down_move = -df["low"].diff()
+    plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+    minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
+    atr_smooth = tr.rolling(14).mean().replace(0, np.nan)
+    plus_di = 100.0 * pd.Series(plus_dm).rolling(14).mean() / atr_smooth
+    minus_di = 100.0 * pd.Series(minus_dm).rolling(14).mean() / atr_smooth
+    dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+    df["adx14"] = dx.rolling(14).mean()
+
+    # 4-Hour Candle Overlap Ratio (Wave-B chop detector)
+    recent4 = df.tail(4)
+    total_range = recent4["high"].max() - recent4["low"].min()
+    sum_bars = (recent4["high"] - recent4["low"]).sum()
+    overlap_ratio = 1.0 - (total_range / sum_bars) if sum_bars > 0 else 1.0
+
+    latest = df.iloc[-1]
+    return {
+        "atr14": float(latest["atr14"]) if not pd.isna(latest["atr14"]) else 30.0,
+        "ema9": float(latest["ema9"]),
+        "rsi14": float(latest["rsi14"]) if not pd.isna(latest["rsi14"]) else 50.0,
+        "adx14": float(latest["adx14"]) if not pd.isna(latest["adx14"]) else 18.0,
+        "overlap_ratio": float(max(0.0, min(1.0, overlap_ratio)))
+    }
+
+
+def evaluate_risk_governor(state: dict) -> tuple:
+    """
+    Two-tier equity drawdown & loss-streak circuit breaker:
+      - Base: 5.2% risk
+      - DD >= 10% or 2 losses: 3.0% risk
+      - DD >= 15% or >= 3 losses: 1.5% risk
+    """
+    cap = state["current_capital"]
+    peak = max(state["peak_capital"], cap)
+    state["peak_capital"] = round(peak, 2)
+    dd_pct = ((peak - cap) / peak) * 100.0 if peak > 0 else 0.0
+    state["max_drawdown_pct"] = round(max(state.get("max_drawdown_pct", 0.0), dd_pct), 2)
+
+    streak = state.get("loss_streak", 0)
+    if dd_pct >= 15.0 or streak >= 3:
+        state["risk_tier"] = "LOCKDOWN_1.5_PCT"
+        return 0.015, "LOCKDOWN_1.5_PCT"
+    elif dd_pct >= 10.0 or streak == 2:
+        state["risk_tier"] = "CAUTION_3.0_PCT"
+        return 0.030, "CAUTION_3.0_PCT"
+    else:
+        state["risk_tier"] = "BASE_5.2_PCT"
+        return 0.052, "BASE_5.2_PCT"
+
+
+def estimate_charges(buy_val: float, sell_val: float, num_orders: int = 2) -> float:
+    brokerage = 20.0 * num_orders
+    stt = sell_val * 0.001
+    txn_charges = (buy_val + sell_val) * 0.00053
+    sebi = (buy_val + sell_val) * 0.000001
+    stamp = buy_val * 0.00003
+    gst = 0.18 * (brokerage + txn_charges)
+    return round(brokerage + stt + txn_charges + sebi + stamp + gst, 2)
+
+
+def close_active_position(state: dict, exit_opt_ltp: float, spot_price: float, reason: str, now_dt: datetime) -> None:
+    pos = state["active_position"]
+    if not pos:
+        return
+
+    fill_exit = round(exit_opt_ltp * (1.0 - SLIPPAGE_PCT), 2)
+    qty = pos["total_qty"]
+    avg_entry = pos["avg_entry_price"]
+    buy_val = avg_entry * qty
+    sell_val = fill_exit * qty
+    charges = estimate_charges(buy_val, sell_val, num_orders=pos.get("order_count", 2))
+    net_pnl = round(sell_val - buy_val - charges, 2)
+
+    state["current_capital"] = round(state["current_capital"] + net_pnl, 2)
+    state["daily_stats"]["daily_pnl"] = round(state["daily_stats"]["daily_pnl"] + net_pnl, 2)
+
+    if net_pnl < 0:
+        state["loss_streak"] = state.get("loss_streak", 0) + 1
+        state["last_loss_ts"] = now_dt.isoformat()
+    else:
+        state["loss_streak"] = 0
+
+    evaluate_risk_governor(state)
+
+    day_start = state["daily_stats"]["day_start_capital"]
+    if state["daily_stats"]["daily_pnl"] <= -0.045 * day_start:
+        state["daily_stats"]["daily_loss_lock"] = True
+
+    trade_record = {
+        "date": now_dt.strftime("%Y-%m-%d"),
+        "engine": pos["engine"],
+        "direction": pos["direction"],
+        "symbol": pos["symbol"],
+        "qty": qty,
+        "pyramided": pos.get("pyramided", False),
+        "entry_spot": pos["entry_spot"],
+        "exit_spot": spot_price,
+        "avg_entry_opt": avg_entry,
+        "exit_opt": fill_exit,
+        "net_pnl": net_pnl,
+        "exit_reason": reason,
+        "exit_time": now_dt.strftime("%H:%M IST")
+    }
+    state["trade_history"].append(trade_record)
+    state["active_position"] = None
+
     send_telegram(
-        f"[PAPER ENTRY - NO REAL ORDER]\n- Setup: {setup}\n- Action: BUY {strike} {sig} ({tag}) | {lots} lots ({note})\n"
-        f"- Spot: {nifty_ltp:.2f} | VIX: {vix_ltp:.2f} | SL: {sl:.2f} | TP: {tp:.2f}\n\n[Gemini Audit]\n{audit}"
+        f"EXIT [{pos['engine']}] {pos['symbol']}\n"
+        f"Reason: {reason} | Exit Opt: Rs {fill_exit:.2f}\n"
+        f"Net P&L: Rs {net_pnl:+,.2f} | Capital: Rs {state['current_capital']:,.2f}\n"
+        f"Risk Tier: {state['risk_tier']} | Streak: {state['loss_streak']}"
     )
 
-def send_daily_eod_summary(state, nifty_ltp, vix_ltp, pdh, pdl, today_str, now_ist):
-    hist = state["trade_history"]
-    todays = [t for t in hist if t.get("date") == today_str]
-    day_pnl = round(sum(t["pnl"] for t in todays), 2)
-    wins = sum(1 for t in hist if t["pnl"] > 0)
-    wr = (wins / len(hist) * 100.0) if hist else 0.0
-    roi = ((state["capital"] - INITIAL_CAPITAL) / INITIAL_CAPITAL) * 100.0
-    lots, note = calculate_dynamic_lots(state)
-    act = f"- Today ({len(todays)} trades): Rs.{day_pnl:+,.2f}" if todays else "- Today: 0 trades (Stayed idle)"
-    send_telegram(
-        f"[DAILY EOD SCORECARD - DAY {state['days_elapsed']}/180]\n- Date: {today_str} (Post-3:40 PM CAS Close)\n"
-        f"- Close: {nifty_ltp:.2f} | VIX: {vix_ltp:.2f} | PDH {pdh:.2f} | PDL {pdl:.2f}\n{act}\n"
-        f"- Equity: Rs.{state['capital']:,.2f} ({roi:+.2f}% ROI) | Win Rate: {wr:.1f}% ({len(hist)} trades)\n- Next Sizing: {lots} lots ({note})"
-    )
-    if now_ist.weekday() == 4:
-        recent = hist[-15:]
-        breakdown = ", ".join(f"{t['setup'].split('(')[0].strip()}:Rs.{t['pnl']:+.0f}" for t in recent) or "No trades executed yet"
-        weekly_audit = get_gemini_validation(
-            f"Weekly Strategy Self-Audit (Day {state['days_elapsed']}/180): Capital Rs.{state['capital']:,.2f} ({roi:+.2f}% ROI), "
-            f"Win Rate {wr:.1f}% across {len(hist)} trades, Streak {state['consecutive_losses']}. Recent trades: {breakdown}. "
-            f"Suggest if PDH/PDL trap (5-45pt sweep/15pt snap), VIX>=13.5, or 120pt PDR squeeze need adjustment."
-        )
-        send_telegram(f"[FRIDAY WEEKLY AI STRATEGY AUDIT - DAY {state['days_elapsed']}/180]\n{weekly_audit}")
-    state["last_summary_date"] = today_str
 
-def run_agent():
-    now_ist = datetime.now(IST)
-    today_str = now_ist.strftime("%Y-%m-%d")
-    is_manual = (GITHUB_EVENT_NAME == "workflow_dispatch")
-    is_closed = (now_ist.weekday() >= 5) or (today_str in NSE_HOLIDAYS)
-    in_hours = now_ist.replace(hour=9, minute=15, second=0) <= now_ist <= now_ist.replace(hour=16, minute=0, second=0)
-    if (is_closed or not in_hours) and not is_manual:
-        print(f"[{now_ist.strftime('%Y-%m-%d %H:%M IST')}] Market closed. Exiting cleanly.")
+def run_agent() -> None:
+    now_dt = now_ist()
+    if not is_trading_day(now_dt):
+        print(f"[{now_dt.strftime('%Y-%m-%d %H:%M IST')}] Market closed (Weekend/NSE Holiday). Exiting cleanly.")
         return
-    state = load_state()
-    if state["last_run_date"] != today_str and not is_closed:
-        state["days_elapsed"] += 1
-        state["last_run_date"] = today_str
-    api = connect_angel()
-    nifty_ltp = fetch_ltp(api, "NIFTY", NIFTY_TOKEN)
-    vix_ltp = fetch_ltp(api, "INDIA VIX", VIX_TOKEN)
-    pdh, pdl, pdc, pdr, squeeze, atr_1h = compute_levels_and_atr(api)
-    state.update({"pdh": pdh, "pdl": pdl, "pdc": pdc, "atr_1h": atr_1h, "pdr_squeeze": squeeze})
-    intra = fetch_candles(api, NIFTY_TOKEN, "FIVE_MINUTE", 2)
-    tc = intra[intra["timestamp"].str.startswith(today_str)] if not intra.empty else pd.DataFrame()
-    s_high = float(tc["high"].max()) if not tc.empty else nifty_ltp
-    s_low = float(tc["low"].min()) if not tc.empty else nifty_ltp
-    if is_manual and (is_closed or not in_hours):
-        lots, status = calculate_dynamic_lots(state)
-        audit = get_gemini_validation(f"Spot {nifty_ltp:.2f}, VIX {vix_ltp:.2f}, PDH {pdh:.2f}, PDL {pdl:.2f}, PDR {pdr:.1f}, ATR {atr_1h:.1f}, Lots {lots}")
-        msg = (
-            f"[NIFTY 180D PAPER AGENT - DIAGNOSTIC]\n- Nifty: {nifty_ltp:.2f} | VIX: {vix_ltp:.2f}\n"
-            f"- PDH: {pdh:.2f} | PDL: {pdl:.2f} | PDR: {pdr:.1f} pts | Squeeze: {squeeze}\n"
-            f"- 1H ATR SL: {atr_1h:.1f} pts | Sizing: {lots} lots ({status})\n"
-            f"- Equity: Rs.{state['capital']:,.2f} (Day {state['days_elapsed']}/180)\n\n[Gemini Audit]\n{audit}"
-        )
-        print(msg)
-        send_telegram(msg)
-        save_state(state)
-        api.terminateSession(ANGEL_CLIENT_CODE)
-        return
-    if state.get("active_position"):
-        manage_open_position(state, state["active_position"], nifty_ltp, now_ist, today_str)
-    evaluate_new_entry(state, nifty_ltp, vix_ltp, s_high, s_low, pdh, pdl, squeeze, atr_1h, now_ist)
-    if (now_ist.hour == 15 and now_ist.minute >= 40) and state.get("last_summary_date") != today_str:
-        send_daily_eod_summary(state, nifty_ltp, vix_ltp, pdh, pdl, today_str, now_ist)
-    save_state(state)
-    api.terminateSession(ANGEL_CLIENT_CODE)
-    print(f"[{now_ist.strftime('%H:%M IST')}] Cycle complete. Spot={nifty_ltp}, VIX={vix_ltp}")
 
-run_agent()
+    cur_time = now_dt.time()
+    if cur_time < dt_time(9, 15) or cur_time > dt_time(16, 15):
