@@ -118,8 +118,7 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
     }
-
-def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
+    def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
     df = df_1h.copy()
     prev_close = df["close"].shift(1)
     tr = pd.concat([
@@ -250,7 +249,6 @@ def format_levels_summary(mtf: dict) -> str:
         f"Monthly Pivot / S3: {m['pivot']} / {m['cam_s3']}\n"
         f"Elliott Fib-Cam Confluence: {cz_str}"
     )
-
 def run_agent() -> None:
     now_dt = now_ist()
     event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
@@ -264,3 +262,213 @@ def run_agent() -> None:
         levels_txt = format_levels_summary(mtf) if mtf else "MTF levels pending market data."
         ping_msg = (
             f"SYSTEM PING OK — Nifty Agent (v2.1 Wave-Liquidity)\n"
+            f"Time: {now_dt.strftime('%Y-%m-%d %H:%M IST')}\n"
+            f"Angel SmartAPI: Connected | Capital: Rs {state['current_capital']:,.2f}\n"
+            f"{levels_txt}\n"
+            f"Status: Armed for 9:10 AM IST Pre-Open Heartbeat."
+        )
+        send_telegram(ping_msg)
+        print("Manual workflow_dispatch test ping sent to Telegram.")
+        return
+
+    if not is_trading_day(now_dt):
+        print(f"[{now_dt.strftime('%Y-%m-%d %H:%M IST')}] Market closed (Weekend/NSE Holiday). Exiting cleanly.")
+        return
+
+    cur_time = now_dt.time()
+    if cur_time < dt_time(9, 0) or cur_time > dt_time(16, 15):
+        print(f"[{now_dt.strftime('%H:%M IST')}] Outside market/audit window. Exiting.")
+        return
+
+    today_str = now_dt.strftime("%Y-%m-%d")
+
+    if state["daily_stats"].get("date") != today_str:
+        state["day_count"] = state.get("day_count", 0) + 1
+        state["daily_stats"] = {
+            "date": today_str,
+            "day_start_capital": state["current_capital"],
+            "trades_taken": 0,
+            "daily_pnl": 0.0,
+            "daily_loss_lock": False,
+            "preopen_heartbeat_sent": False,
+            "eod_scorecard_sent": False,
+            "weekly_audit_sent": False
+        }
+        state["last_loss_ts"] = None
+
+    client = AngelClient()
+    client.login()
+
+    daily_df = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
+    if daily_df.empty:
+        send_telegram("WARNING: Angel One SmartAPI returned empty daily candle data. Run skipped safely.")
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    if not state.get("mtf_levels") or cur_time <= dt_time(9, 35):
+        state["mtf_levels"] = compute_mtf_and_elliott_levels(daily_df)
+
+    if cur_time >= dt_time(9, 8) and not state["daily_stats"].get("preopen_heartbeat_sent"):
+        levels_txt = format_levels_summary(state["mtf_levels"])
+        send_telegram(
+            f"PRE-OPEN HEARTBEAT — Day {state['day_count']}/180 ({today_str})\n"
+            f"Capital: Rs {state['current_capital']:,.2f} | Tier: {state['risk_tier']}\n"
+            f"{levels_txt}\n"
+            f"Scanning active from 9:30 AM IST."
+        )
+        state["daily_stats"]["preopen_heartbeat_sent"] = True
+
+    if cur_time < dt_time(9, 15):
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    if cur_time >= dt_time(15, 40) and not state["daily_stats"].get("eod_scorecard_sent"):
+        roi = ((state["current_capital"] - state["initial_capital"]) / state["initial_capital"]) * 100.0
+        send_telegram(
+            f"SEBI CAS EOD SCORECARD — Day {state['day_count']}/180 ({today_str})\n"
+            f"Daily Net P&L: Rs {state['daily_stats']['daily_pnl']:+,.2f} ({state['daily_stats']['trades_taken']} trades)\n"
+            f"Current Capital: Rs {state['current_capital']:,.2f} ({roi:+.2f}% ROI)\n"
+            f"Peak: Rs {state['peak_capital']:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%\n"
+            f"Active Tier: {state['risk_tier']}"
+        )
+        state["daily_stats"]["eod_scorecard_sent"] = True
+
+    if now_dt.weekday() == 4 and cur_time >= dt_time(15, 45) and not state["daily_stats"].get("weekly_audit_sent"):
+        audit_msg = run_weekly_gemini_audit(state)
+        send_telegram(audit_msg)
+        state["daily_stats"]["weekly_audit_sent"] = True
+
+    if cur_time > dt_time(15, 30):
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    df_1h = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_HOUR", 15)
+    df_15m = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "FIFTEEN_MINUTE", 5)
+    vix_df = client.fetch_candles("NSE", AngelClient.INDIA_VIX_TOKEN, "FIFTEEN_MINUTE", 3)
+
+    if df_1h.empty or df_15m.empty or vix_df.empty:
+        send_telegram("WARNING: Angel One SmartAPI returned empty intraday candle data. Run skipped safely.")
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    latest_bar = df_15m.iloc[-1]
+    bar_ts = latest_bar["timestamp"]
+    if bar_ts.tzinfo is None:
+        bar_ts = bar_ts.tz_localize(IST)
+    age_mins = (now_dt - bar_ts).total_seconds() / 60.0
+    if age_mins > 18.0:
+        print(f"Stale 15m candle ({age_mins:.1f}m old). Waiting for fresh bar.")
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    bar_ts_str = bar_ts.isoformat()
+    spot_close = float(latest_bar["close"])
+    spot_high = float(latest_bar["high"])
+    spot_low = float(latest_bar["low"])
+    vix_val = float(vix_df["close"].iloc[-1])
+    ind_1h = compute_1h_indicators(df_1h)
+    is_expiry_day = (now_dt.weekday() == 3)
+
+    pos = state.get("active_position")
+    if pos:
+        cur_opt_ltp = client.get_option_ltp(pos["token"])
+        spot_move = (spot_close - pos["entry_spot"]) if pos["direction"] == "LONG" else (pos["entry_spot"] - spot_close)
+        risk_pts = pos["stop_pts"]
+        r_multiple = spot_move / risk_pts if risk_pts > 0 else 0.0
+
+        if is_expiry_day and cur_time >= dt_time(14, 15):
+            close_active_position(state, cur_opt_ltp, spot_close, "THURSDAY_215PM_CUTOFF", now_dt)
+        elif cur_time >= dt_time(15, 15):
+            close_active_position(state, cur_opt_ltp, spot_close, "EOD_315PM_SQUAREOFF", now_dt)
+        elif (pos["direction"] == "LONG" and spot_close <= pos["stop_spot"]) or (
+            pos["direction"] == "SHORT" and spot_close >= pos["stop_spot"]
+        ):
+            close_active_position(state, cur_opt_ltp, spot_close, "STOP_LOSS_HIT", now_dt)
+        elif r_multiple >= 1.2 and (
+            (pos["direction"] == "LONG" and spot_close < ind_1h["ema9"]) or
+            (pos["direction"] == "SHORT" and spot_close > ind_1h["ema9"])
+        ):
+            close_active_position(state, cur_opt_ltp, spot_close, "1H_EMA9_TRAIL_EXIT", now_dt)
+        else:
+            if pos["engine"] == "ENGINE_A_WAVE_IMPULSE" and not pos.get("pyramided") and r_multiple >= 1.0:
+                add_lots = max(1, pos["base_lots"] // 2)
+                if pos["base_lots"] + add_lots <= MAX_LOTS_CAP:
+                    add_qty = add_lots * pos["lot_size"]
+                    fill_add = round(cur_opt_ltp * (1.0 + SLIPPAGE_PCT), 2)
+                    old_cost = pos["avg_entry_price"] * pos["total_qty"]
+                    new_cost = fill_add * add_qty
+                    pos["total_qty"] += add_qty
+                    pos["avg_entry_price"] = round((old_cost + new_cost) / pos["total_qty"], 2)
+                    pos["pyramided"] = True
+                    pos["order_count"] = pos.get("order_count", 2) + 1
+                    pos["stop_spot"] = pos["entry_spot"]
+                    send_telegram(
+                        f"PYRAMID +50% [{pos['symbol']}] at +1R\n"
+                        f"Added {add_lots} lots @ Rs {fill_add:.2f} | New Avg: Rs {pos['avg_entry_price']:.2f}\n"
+                        f"Stop trailed to Breakeven ({pos['stop_spot']:.2f})"
+                    )
+
+        state["last_processed_candle_ts"] = bar_ts_str
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    if state["last_processed_candle_ts"] == bar_ts_str:
+        return
+
+    state["last_processed_candle_ts"] = bar_ts_str
+
+    if state["daily_stats"].get("daily_loss_lock"):
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    if state["daily_stats"]["trades_taken"] >= 2:
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    if is_expiry_day and cur_time >= dt_time(14, 0):
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    if cur_time < dt_time(9, 30) or cur_time > dt_time(14, 45):
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    if state.get("last_loss_ts"):
+        last_loss_dt = datetime.fromisoformat(state["last_loss_ts"])
+        if (now_dt - last_loss_dt).total_seconds() < 1800:
+            atomic_write_json(STATE_FILE, state)
+            return
+
+    hist_daily = daily_df[daily_df["timestamp"].dt.strftime("%Y-%m-%d") < today_str]
+    today_15m = df_15m[df_15m["timestamp"].dt.strftime("%Y-%m-%d") == today_str]
+    if not hist_daily.empty and not today_15m.empty:
+        prev_close = float(hist_daily["close"].iloc[-1])
+        today_open = float(today_15m["open"].iloc[0])
+        if abs(today_open - prev_close) / prev_close > 0.0125 and cur_time < dt_time(10, 0):
+            atomic_write_json(STATE_FILE, state)
+            return
+
+    mtf = state["mtf_levels"]
+    w_r3 = mtf["weekly"]["cam_r3"]
+    w_s3 = mtf["weekly"]["cam_s3"]
+    m_piv = mtf["monthly"]["pivot"]
+    confluence_zones = mtf.get("confluence_zones", [])
+
+    signal_dir = None
+    engine_name = None
+
+    if vix_val >= 13.5 and ind_1h["adx14"] > 22.0 and ind_1h["overlap_ratio"] < 0.60:
+        if spot_close > w_r3 and spot_close > m_piv and ind_1h["rsi14"] > 60.0:
+            signal_dir = "LONG"
+            engine_name = "ENGINE_A_WAVE_IMPULSE"
+        elif spot_close < w_s3 and spot_close < m_piv and ind_1h["rsi14"] < 40.0:
+            signal_dir = "SHORT"
+            engine_name = "ENGINE_A_WAVE_IMPULSE"
+
+    if signal_dir is None and confluence_zones:
+        for cz in confluence_zones:
+            if spot_low <= cz + 35.0 and spot_close > w_s3 and spot_close > cz:
+                signal_dir = "LONG"
+                engine_name = "ENGINE_B_FIB_CAM_REVERSAL"
+                break
+
