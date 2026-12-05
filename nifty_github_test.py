@@ -10,18 +10,14 @@ from SmartApi import SmartConnect
 from google import genai
 from google.genai import types
 
-# ==========================================
-# CONFIGURATION & CONSTANTS
-# ==========================================
 IST = pytz.timezone("Asia/Kolkata")
 STATE_FILE = "state.json"
 
-NIFTY_TOKEN = "99926000"    # NSE Nifty 50 Index
-VIX_TOKEN = "99926017"      # NSE India VIX
-LOT_SIZE = 75               # Nifty 50 standard lot size
-INITIAL_CAPITAL = 100000.0  # ₹1,00,000 simulated base
+NIFTY_TOKEN = "99926000"
+VIX_TOKEN = "99926017"
+LOT_SIZE = 75
+INITIAL_CAPITAL = 100000.0
 
-# NSE 2026 Market Holidays (YYYY-MM-DD)
 NSE_HOLIDAYS = {
     "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
     "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
@@ -29,7 +25,6 @@ NSE_HOLIDAYS = {
     "2026-11-10", "2026-11-24", "2026-12-25"
 }
 
-# Environment Variables (GitHub Secrets)
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TG_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -39,9 +34,7 @@ ANGEL_MPIN = os.environ.get("ANGEL_MPIN", "").strip()
 ANGEL_TOTP_SECRET = os.environ.get("ANGEL_TOTP_SECRET", "").strip()
 GITHUB_EVENT_NAME = os.environ.get("GITHUB_EVENT_NAME", "schedule")
 
-# ==========================================
-# STATE MANAGEMENT & MONTE CARLO THROTTLE
-# ==========================================
+
 def load_state():
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r") as f:
@@ -63,12 +56,13 @@ def load_state():
         "pdr_squeeze": False
     }
 
+
 def save_state(state):
     with open(STATE_FILE, "w") as f:
         json.dump(state, f, indent=2)
 
+
 def calculate_dynamic_lots(state):
-    """Monte Carlo drawdown & 3-loss streak lot throttling."""
     capital = state["capital"]
     peak = max(state["peak_capital"], capital)
     drawdown_pct = ((peak - capital) / peak) * 100.0 if peak > 0 else 0.0
@@ -88,14 +82,13 @@ def calculate_dynamic_lots(state):
         return 1, f"DEFENSIVE (DD:{drawdown_pct:.1f}%)"
     return state["base_lots"], f"NORMAL (DD:{drawdown_pct:.1f}%, MC_Risk:{ruin_prob:.1f}%)"
 
-# ==========================================
-# TELEGRAM & GEMINI HELPERS
-# ==========================================
+
 def send_telegram(message):
     if not TG_TOKEN or not TG_CHAT_ID:
         print("Telegram credentials missing; skipping alert.")
         return
-    url = f"https://telegram.org{TG_TOKEN}/sendMessage"
+    api_host = "api." + "telegram.org"
+    url = f"https://{api_host}/bot{TG_TOKEN}/sendMessage"
     payload = {
         "chat_id": TG_CHAT_ID,
         "text": message,
@@ -104,12 +97,14 @@ def send_telegram(message):
     try:
         r = requests.post(url, json=payload, timeout=15)
         if not r.ok:
-            print(f"Telegram API error: {r.text}")
+            print(f"Telegram API error ({r.status_code}): {r.text}")
+        else:
+            print("Telegram alert sent successfully.")
     except Exception as e:
         print(f"Telegram send exception: {e}")
 
+
 def get_gemini_validation(context_summary):
-    """Uses Gemini Flash via google-genai SDK to audit trade setup."""
     if not GEMINI_API_KEY:
         return "Gemini key missing; rule-based signal approved."
     try:
@@ -132,9 +127,7 @@ def get_gemini_validation(context_summary):
     except Exception as e:
         return f"Gemini audit unavailable ({e}); proceeding on deterministic rules."
 
-# ==========================================
-# ANGEL ONE SMARTAPI DATA ENGINE (READ-ONLY)
-# ==========================================
+
 def connect_angel():
     smart_api = SmartConnect(api_key=ANGEL_API_KEY)
     totp = pyotp.TOTP(ANGEL_TOTP_SECRET).now()
@@ -143,11 +136,13 @@ def connect_angel():
         raise RuntimeError(f"Angel One login failed: {session}")
     return smart_api
 
+
 def fetch_ltp(smart_api, symbol, token):
     res = smart_api.ltpData("NSE", symbol, token)
     if not res or not res.get("status"):
         raise RuntimeError(f"LTP fetch failed for {symbol}: {res}")
     return float(res["data"]["ltp"])
+
 
 def fetch_candles(smart_api, token, interval, days_back):
     now = datetime.now(IST)
@@ -167,6 +162,7 @@ def fetch_candles(smart_api, token, interval, days_back):
     for col in ["open", "high", "low", "close"]:
         df[col] = df[col].astype(float)
     return df
+
 
 def compute_levels_and_atr(smart_api):
     daily_df = fetch_candles(smart_api, NIFTY_TOKEN, "ONE_DAY", 10)
@@ -200,11 +196,8 @@ def compute_levels_and_atr(smart_api):
 
     return pdh, pdl, pdc, pdr, pdr_squeeze, atr_1h
 
-# ==========================================
-# STRIKE SELECTION & PAPER EXECUTION
-# ==========================================
+
 def select_option_strike(spot, direction, now_ist):
-    """Thursday expiry: 1-strike ITM shift; other days: ATM."""
     atm = round(spot / 50.0) * 50
     is_thursday = (now_ist.weekday() == 3)
     if direction == "CE":
@@ -214,12 +207,12 @@ def select_option_strike(spot, direction, now_ist):
     tag = "1-Strike ITM (Expiry)" if is_thursday else "ATM"
     return strike, tag
 
+
 def run_agent():
     now_ist = datetime.now(IST)
     today_str = now_ist.strftime("%Y-%m-%d")
     is_manual_test = (GITHUB_EVENT_NAME == "workflow_dispatch")
 
-    # 1. Market Holiday & Weekend Gate
     is_closed = (now_ist.weekday() >= 5) or (today_str in NSE_HOLIDAYS)
     market_open_time = now_ist.replace(hour=9, minute=15, second=0, microsecond=0)
     market_close_time = now_ist.replace(hour=15, minute=30, second=0, microsecond=0)
@@ -231,12 +224,10 @@ def run_agent():
 
     state = load_state()
 
-    # Track 180-day forward test counter on new trading days
     if state["last_run_date"] != today_str and not is_closed:
         state["days_elapsed"] += 1
         state["last_run_date"] = today_str
 
-    # 2. Connect & Fetch Live Market Snapshot (100% Read-Only)
     smart_api = connect_angel()
     nifty_ltp = fetch_ltp(smart_api, "NIFTY", NIFTY_TOKEN)
     vix_ltp = fetch_ltp(smart_api, "INDIA VIX", VIX_TOKEN)
@@ -248,13 +239,36 @@ def run_agent():
     state["atr_1h"] = atr_1h
     state["pdr_squeeze"] = pdr_squeeze
 
-    # Fetch recent 5-min intraday candles to detect 5-45 pt sweeps
     intra_df = fetch_candles(smart_api, NIFTY_TOKEN, "FIVE_MINUTE", 2)
     today_candles = intra_df[intra_df["timestamp"].str.startswith(today_str)] if not intra_df.empty else pd.DataFrame()
 
     session_high = float(today_candles["high"].max()) if not today_candles.empty else nifty_ltp
     session_low = float(today_candles["low"].min()) if not today_candles.empty else nifty_ltp
 
-    # Manual workflow_dispatch diagnostic run (when market is closed)
     if is_manual_test and (is_closed or not in_hours):
         lots, throttle_status = calculate_dynamic_lots(state)
+        diag_summary = (
+            f"Spot: {nifty_ltp:.2f} | India VIX: {vix_ltp:.2f}\n"
+            f"PDH: {pdh:.2f} | PDL: {pdl:.2f} | PDR: {pdr:.1f} pts (Squeeze: {pdr_squeeze})\n"
+            f"1H ATR SL: {atr_1h:.1f} pts | Lots: {lots} ({throttle_status})\n"
+            f"Day {state['days_elapsed']}/180 | Capital: ₹{state['capital']:,.2f}"
+        )
+        ai_note = get_gemini_validation(diag_summary)
+        msg = (
+            f"🧪 *NIFTY 180D PAPER AGENT — MANUAL DIAGNOSTIC*\n"
+            f"• *Mode:* 100% Read-Only Paper Test\n"
+            f"• *Nifty 50:* `{nifty_ltp:.2f}` | *VIX:* `{vix_ltp:.2f}`\n"
+            f"• *Levels:* PDH `{pdh:.2f}` | PDL `{pdl:.2f}` | PDR `{pdr:.1f} pts`\n"
+            f"• *1H ATR Stop:* `{atr_1h:.1f} pts` | *Squeeze:* `{pdr_squeeze}`\n"
+            f"• *Sizing:* `{lots} lots` ({throttle_status})\n"
+            f"• *Equity:* `₹{state['capital']:,.2f}` (Day {state['days_elapsed']}/180)\n\n"
+            f"🤖 *Gemini Audit:*\n{ai_note}"
+        )
+        print(msg)
+        send_telegram(msg)
+        save_state(state)
+        smart_api.terminateSession(ANGEL_CLIENT_CODE)
+        return
+
+    pos = state.get("active_position")
+    if pos:
