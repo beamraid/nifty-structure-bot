@@ -7,19 +7,67 @@
   "max_drawdown_pct": 0.0,
   "risk_tier": "BASE_5.2_PCT",
   "loss_streak": 0,
-  "day_count": 0,
-  "last_processed_candle_ts": null,
+  "day_count": 1,
+  "last_processed_candle_ts": "2026-12-07T09:15:00+05:30",
   "last_loss_ts": null,
   "daily_stats": {
-    "date": null,
+    "date": "2026-12-07",
     "day_start_capital": 100000.0,
     "trades_taken": 0,
     "daily_pnl": 0.0,
     "daily_loss_lock": false,
+    "preopen_heartbeat_sent": true,
     "eod_scorecard_sent": false,
     "weekly_audit_sent": false
   },
   "active_position": null,
-  "mtf_levels": {},
+  "mtf_levels": {
+    "weekly": {
+      "pivot": 25768.87,
+      "tc": 25803.85,
+      "bc": 25733.88,
+      "cam_r3": 25889.58,
+      "cam_r4": 26080.27,
+      "cam_s3": 25508.22,
+      "cam_s4": 25317.53,
+      "high": 26150.55,
+      "low": 25457.15
+    },
+    "monthly": {
+      "pivot": 25381.92,
+      "tc": 25540.41,
+      "bc": 25223.42,
+      "cam_r3": 26208.82,
+      "cam_r4": 26718.74,
+      "cam_s3": 25188.98,
+      "cam_s4": 24679.06,
+      "high": 26150.55,
+      "low": 24296.3
+    },
+    "quarterly": {
+      "pivot": 24676.45,
+      "tc": 25187.68,
+      "bc": 24165.22,
+      "cam_r3": 26790.83,
+      "cam_r4": 27882.76,
+      "cam_s3": 24606.97,
+      "cam_s4": 23515.04,
+      "high": 26150.55,
+      "low": 22179.9
+    },
+    "impulse_dir": "UP",
+    "fib_levels": [
+      26012.57,
+      25927.21,
+      25858.22,
+      25789.24
+    ],
+    "confluence_zones": [
+      26012.57,
+      25927.21,
+      25858.22,
+      25789.24
+    ]
+  },
   "trade_history": []
 }
