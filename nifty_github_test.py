@@ -121,7 +121,8 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "impulse_dir": impulse_dir,
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
-    } def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
+    }
+def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
     df = df_1h.copy()
     prev_close = df["close"].shift(1)
     tr = pd.concat([
@@ -377,6 +378,7 @@ def run_agent() -> None:
     is_expiry_day = (now_dt.weekday() == 3)
 
     pos = state.get("active_position")
+
     if pos:
         cur_opt_ltp = client.get_option_ltp(pos["token"])
         spot_move = (spot_close - pos["entry_spot"]) if pos["direction"] == "LONG" else (pos["entry_spot"] - spot_close)
