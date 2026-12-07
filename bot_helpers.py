@@ -21,8 +21,10 @@ NSE_HOLIDAYS = {
     "2026-11-10", "2026-11-24", "2026-12-25"
 }
 
+
 def now_ist() -> datetime:
     return datetime.now(IST)
+
 
 def is_trading_day(dt: datetime = None) -> bool:
     dt = dt or now_ist()
@@ -32,11 +34,13 @@ def is_trading_day(dt: datetime = None) -> bool:
         return False
     return True
 
+
 def atomic_write_json(filepath: str, data: dict) -> None:
     tmp_path = f"{filepath}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     os.replace(tmp_path, filepath)
+
 
 def send_telegram(message: str) -> None:
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -45,11 +49,14 @@ def send_telegram(message: str) -> None:
         print("Telegram credentials missing; skipping alert.")
         return
 
+    exec_stamp = f"\n\n[Executed: {now_ist().strftime('%H:%M:%S')} IST]"
+    full_message = f"{message.strip()}{exec_stamp}"
+
     tg_host = "api.telegram.org"
     url = f"https://{tg_host}/bot{token}/sendMessage"
     payload = {
         "chat_id": chat_id,
-        "text": message[:4000],
+        "text": full_message[:4000],
         "disable_web_page_preview": True
     }
     for attempt in range(3):
@@ -61,6 +68,7 @@ def send_telegram(message: str) -> None:
         except Exception as e:
             print(f"Telegram error (attempt {attempt + 1}): {e}")
         time.sleep(2)
+
 
 class AngelClient:
     NIFTY_SPOT_TOKEN = "99926000"
@@ -195,6 +203,7 @@ class AngelClient:
             return float(res["data"]["ltp"])
         raise RuntimeError(f"Failed to fetch LTP for option token {token}")
 
+
 def run_weekly_gemini_audit(state: dict) -> str:
     history = state.get("trade_history", [])
     recent_trades = history[-25:]
@@ -207,32 +216,34 @@ def run_weekly_gemini_audit(state: dict) -> str:
         f"WEEKLY STRATEGY AUDIT (v2.1 Wave-Liquidity)\n"
         f"Day: {state['day_count']}/180 | Capital: Rs {state['current_capital']:,.2f} ({roi_pct:+.2f}%)\n"
         f"Peak Capital: Rs {state['peak_capital']:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%\n"
-        f"Risk Tier: {state['risk_tier']} | Total Trades: {total_trades} | Win Rate: {win_rate:.1f}%"
+        f"Risk Tier: {state.get('risk_tier', 'BASE_5.2_PCT')} | Consecutive Losses: {state.get('consecutive_losses', 0)}\n"
+        f"Total Trades: {total_trades} | Win Rate: {win_rate:.1f}%\n"
+        f"Recent Trades: {json.dumps(recent_trades)}"
     )
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if genai is None or not api_key:
-        return summary_block + "\n(Deterministic audit: Gemini API key not configured.)"
+    if not api_key or genai is None:
+        return f"{summary_block}\n\n[Deterministic Audit] Gemini API unavailable. Maintain current risk tier parameters."
 
     prompt = (
-        "You are a quantitative risk auditor reviewing a Nifty 50 algorithmic paper-trading bot "
-        "(v2.1 Wave-Liquidity: Engine A Wave-3/5 Impulse Breakouts vs Engine B Wave-2/4 Fib-Camarilla Reversals). "
-        "Analyze the state and recent trade history below in under 180 words plain text (no markdown tables). "
-        "Evaluate: (1) Engine A vs Engine B expectancy, (2) Drawdown proximity to the 10%/15% circuit breakers, "
-        "and (3) One concrete threshold observation.\n\n"
-        f"STATE SUMMARY:\n{summary_block}\n\n"
-        f"RECENT TRADES JSON:\n{json.dumps(recent_trades)}"
+        "You are a quantitative risk auditor reviewing a Nifty 50 options paper-trading strategy "
+        "(Engine A: Wave-3/5 Camarilla R3/S3 breakout; Engine B: ZigZag Fibonacci + Camarilla reversal). "
+        "Provide a concise 4-bullet plain-text audit (no markdown bolding/asterisks) covering: "
+        "1) Win-rate & drawdown health, 2) Engine A vs Engine B performance, "
+        "3) Slippage/cost impact, and 4) One concrete threshold observation.\n\n"
+        f"{summary_block}"
     )
 
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
-            contents=prompt
+            contents=prompt,
         )
-        if response and response.text:
-            return f"{summary_block}\n\nAI AUDITOR NOTES:\n{response.text.strip()}"
-    except Exception as e:
-        print(f"Gemini audit failed, using fallback: {e}")
+        audit_text = (response.text or "").strip()
+        if audit_text:
+            return f"{summary_block}\n\nAI AUDIT:\n{audit_text}"
+    except Exception as exc:
+        print(f"Gemini audit fallback triggered: {exc}")
 
-    return f"{summary_block}\n\n(Deterministic fallback: Gemini timeout; risk circuit breakers nominal.)"
+    return f"{summary_block}\n\n[Deterministic Audit] API fallback triggered. Keep risk rules unchanged."
