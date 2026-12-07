@@ -6,6 +6,7 @@ import numpy as np
 from datetime import datetime, time as dt_time
 from bot_helpers import (
     AngelClient,
+    IST,
     now_ist,
     is_trading_day,
     atomic_write_json,
@@ -17,11 +18,13 @@ STATE_FILE = "state.json"
 MAX_LOTS_CAP = 10
 SLIPPAGE_PCT = 0.004
 
+
 def load_state() -> dict:
     if not os.path.exists(STATE_FILE):
         raise FileNotFoundError("state.json not found in repository root.")
     with open(STATE_FILE, "r", encoding="utf-8") as f:
         return json.load(f)
+
 
 def compute_camarilla_cpr(high: float, low: float, close: float) -> dict:
     rng = high - low
@@ -39,6 +42,7 @@ def compute_camarilla_cpr(high: float, low: float, close: float) -> dict:
         "high": round(high, 2),
         "low": round(low, 2)
     }
+
 
 def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
     df = daily_df.copy()
@@ -118,8 +122,7 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
     }
-
-def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
+    def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
     df = df_1h.copy()
     prev_close = df["close"].shift(1)
     tr = pd.concat([
@@ -160,6 +163,7 @@ def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
         "overlap_ratio": float(max(0.0, min(1.0, overlap_ratio)))
     }
 
+
 def evaluate_risk_governor(state: dict) -> tuple:
     cap = state["current_capital"]
     peak = max(state["peak_capital"], cap)
@@ -178,6 +182,7 @@ def evaluate_risk_governor(state: dict) -> tuple:
         state["risk_tier"] = "BASE_5.2_PCT"
         return 0.052, "BASE_5.2_PCT"
 
+
 def estimate_charges(buy_val: float, sell_val: float, num_orders: int = 2) -> float:
     brokerage = 20.0 * num_orders
     stt = sell_val * 0.001
@@ -186,6 +191,7 @@ def estimate_charges(buy_val: float, sell_val: float, num_orders: int = 2) -> fl
     stamp = buy_val * 0.00003
     gst = 0.18 * (brokerage + txn_charges)
     return round(brokerage + stt + txn_charges + sebi + stamp + gst, 2)
+
 
 def close_active_position(state: dict, exit_opt_ltp: float, spot_price: float, reason: str, now_dt: datetime) -> None:
     pos = state["active_position"]
@@ -240,6 +246,7 @@ def close_active_position(state: dict, exit_opt_ltp: float, spot_price: float, r
         f"Risk Tier: {state['risk_tier']} | Streak: {state['loss_streak']}"
     )
 
+
 def format_levels_summary(mtf: dict) -> str:
     w = mtf["weekly"]
     m = mtf["monthly"]
@@ -250,13 +257,12 @@ def format_levels_summary(mtf: dict) -> str:
         f"Monthly Pivot / S3: {m['pivot']} / {m['cam_s3']}\n"
         f"Elliott Fib-Cam Confluence: {cz_str}"
     )
-
 def run_agent() -> None:
     now_dt = now_ist()
-    event_name = os.environ.get("GITHUB_EVENT_NAME", "").strip()
+    run_mode = os.environ.get("RUN_MODE", "run").strip().lower()
     state = load_state()
 
-    if event_name == "workflow_dispatch":
+    if run_mode == "ping":
         client = AngelClient()
         client.login()
         daily_df = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
@@ -270,7 +276,7 @@ def run_agent() -> None:
             f"Status: Armed for 9:10 AM IST Pre-Open Heartbeat."
         )
         send_telegram(ping_msg)
-        print("Manual workflow_dispatch test ping sent to Telegram.")
+        print("Manual ping test sent to Telegram.")
         return
 
     if not is_trading_day(now_dt):
@@ -536,5 +542,7 @@ def run_agent() -> None:
 
     atomic_write_json(STATE_FILE, state)
 
+
 if __name__ == "__main__":
     run_agent()
+
