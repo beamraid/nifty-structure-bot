@@ -122,6 +122,7 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
     }
+ 
     def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
     df = df_1h.copy()
     prev_close = df["close"].shift(1)
