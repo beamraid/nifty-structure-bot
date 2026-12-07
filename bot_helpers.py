@@ -122,8 +122,7 @@ class AngelClient:
                 print(f"Candle fetch retry {attempt + 1} ({interval}): {e}")
             time.sleep(4)
         return pd.DataFrame()
-
-    def load_scrip_master(self) -> pd.DataFrame:
+           def load_scrip_master(self) -> pd.DataFrame:
         if self._scrip_df is not None:
             return self._scrip_df
         scrip_host = "https://angelbroking.com"
@@ -247,3 +246,4 @@ def run_weekly_gemini_audit(state: dict) -> str:
         print(f"Gemini audit fallback triggered: {exc}")
 
     return f"{summary_block}\n\n[Deterministic Audit] API fallback triggered. Keep risk rules unchanged."
+ 
