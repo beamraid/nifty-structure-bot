@@ -2,6 +2,15 @@ name: Nifty 50 180-Day Paper Forward Test
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution mode (run = live agent, ping = test connectivity)'
+        required: false
+        default: 'run'
+        type: choice
+        options:
+          - run
+          - ping
 
 permissions:
   contents: write
@@ -34,6 +43,7 @@ jobs:
 
       - name: Run Nifty Forward Testing Agent
         env:
+          RUN_MODE: ${{ github.event.inputs.mode || 'run' }}
           ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
           ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
           ANGEL_MPIN: ${{ secrets.ANGEL_MPIN }}
