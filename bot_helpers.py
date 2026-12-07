@@ -15,10 +15,20 @@ except ImportError:
 IST = timezone(timedelta(hours=5, minutes=30))
 
 NSE_HOLIDAYS = {
-    "2026-01-26", "2026-03-03", "2026-03-26", "2026-03-31",
-    "2026-04-03", "2026-04-14", "2026-05-01", "2026-05-28",
-    "2026-06-26", "2026-09-14", "2026-10-02", "2026-10-20",
-    "2026-11-10", "2026-11-24", "2026-12-25"
+    # Remainder of 2026
+    "2026-12-25",
+    # 2027 NSE Weekday Holidays (Provisional until official Dec 2026 NSE Circular)
+    "2027-01-26",
+    "2027-03-10",
+    "2027-03-22",
+    "2027-03-26",
+    "2027-04-14",
+    "2027-04-15",
+    "2027-04-19",
+    "2027-05-17",
+    "2027-06-15",
+    "2027-06-16",
+    "2027-10-29",
 }
 
 
@@ -122,7 +132,8 @@ class AngelClient:
                 print(f"Candle fetch retry {attempt + 1} ({interval}): {e}")
             time.sleep(4)
         return pd.DataFrame()
-           def load_scrip_master(self) -> pd.DataFrame:
+
+    def load_scrip_master(self) -> pd.DataFrame:
         if self._scrip_df is not None:
             return self._scrip_df
         scrip_host = "https://angelbroking.com"
@@ -246,4 +257,3 @@ def run_weekly_gemini_audit(state: dict) -> str:
         print(f"Gemini audit fallback triggered: {exc}")
 
     return f"{summary_block}\n\n[Deterministic Audit] API fallback triggered. Keep risk rules unchanged."
- 
