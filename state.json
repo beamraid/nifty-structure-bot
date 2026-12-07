@@ -17,7 +17,7 @@
     "daily_pnl": 0.0,
     "daily_loss_lock": false,
     "preopen_heartbeat_sent": true,
-    "eod_scorecard_sent": false,
+    "eod_scorecard_sent": true,
     "weekly_audit_sent": false
   },
   "active_position": null,
