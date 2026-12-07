@@ -1,15 +1,13 @@
-name: Nifty 50 180-Day Paper Forward-Testing Agent
+name: Nifty 50 180-Day Paper Forward Test
 
 on:
-  schedule:
-    - cron: "*/15 3-10 * * 1-5"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  run-nifty-agent:
+  run-forward-test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -22,43 +20,43 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
-          cache: "pip"
+          python-version: '3.11'
+          cache: 'pip'
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Syntax check Python files
+      - name: Verify Python syntax
         run: |
           python -m py_compile bot_helpers.py nifty_github_test.py
 
-      - name: Run Nifty Wave-Liquidity Forward-Test Agent
+      - name: Run Nifty Forward Testing Agent
         env:
           ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
-          ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
-          ANGEL_MPIN: ${{ secrets.ANGEL_MPIN }}
+          ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
+          ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD }}
           ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GITHUB_EVENT_NAME: ${{ github.event_name }}
         run: |
           python nifty_github_test.py
 
       - name: Commit and push updated state.json
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions@bot.local"
+          git config --local user.email "github-actions[bot]@https://github.com"
+          git config --local user.name "github-actions[bot]"
           git add state.json
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: update forward-test state [skip ci]"
-            for i in 1 2 3; do
-              git pull --rebase origin main && git push origin main && break
-              echo "Push conflict on attempt $i, retrying in 3s..."
-              sleep 3
-            done
-          else
-            echo "No changes in state.json to commit."
+          if git diff --staged --quiet; then
+            echo "No changes to state.json"
+            exit 0
           fi
+          git commit -m "chore(state): update forward-test state [skip ci]"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push origin main && exit 0
+            echo "Push attempt $i failed, retrying in 3s..."
+            sleep 3
+          done
+          exit 1
