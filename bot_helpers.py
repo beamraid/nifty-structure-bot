@@ -15,9 +15,7 @@ except ImportError:
 IST = timezone(timedelta(hours=5, minutes=30))
 
 NSE_HOLIDAYS = {
-    # Remainder of 2026
     "2026-12-25",
-    # 2027 NSE Weekday Holidays (Provisional until official Dec 2026 NSE Circular)
     "2027-01-26",
     "2027-03-10",
     "2027-03-22",
@@ -218,3 +216,47 @@ class AngelClient:
         if res and res.get("status") and res.get("data"):
             return float(res["data"]["ltp"])
         raise RuntimeError(f"Failed to fetch LTP for option token {token}")
+
+
+def run_weekly_gemini_audit(state: dict) -> str:
+    history = state.get("trade_history", [])
+    recent_trades = history[-25:]
+    total_trades = len(history)
+    wins = [t for t in history if t.get("net_pnl", 0) > 0]
+    win_rate = (len(wins) / total_trades * 100.0) if total_trades > 0 else 0.0
+    roi_pct = ((state["current_capital"] - state["initial_capital"]) / state["initial_capital"]) * 100.0
+
+    summary_block = (
+        f"WEEKLY STRATEGY AUDIT (v2.1 Wave-Liquidity)\n"
+        f"Day: {state['day_count']}/180 | Capital: Rs {state['current_capital']:,.2f} ({roi_pct:+.2f}%)\n"
+        f"Peak Capital: Rs {state['peak_capital']:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%\n"
+        f"Risk Tier: {state.get('risk_tier', 'BASE_5.2_PCT')} | Consecutive Losses: {state.get('consecutive_losses', 0)}\n"
+        f"Total Trades: {total_trades} | Win Rate: {win_rate:.1f}%\n"
+        f"Recent Trades: {json.dumps(recent_trades)}"
+    )
+
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key or genai is None:
+        return f"{summary_block}\n\n[Deterministic Audit] Gemini API unavailable. Maintain current risk tier parameters."
+
+    prompt = (
+        "You are a quantitative risk auditor reviewing a Nifty 50 options paper-trading strategy "
+        "(Engine A: Wave-3/5 Camarilla R3/S3 breakout; Engine B: ZigZag Fibonacci + Camarilla reversal). "
+        "Provide a concise 4-bullet plain-text audit (no markdown bolding/asterisks) covering: "
+        "1) Win-rate & drawdown health, 2) Engine A vs Engine B performance, "
+        "3) Slippage/cost impact, and 4) One concrete threshold observation.\n\n"
+        f"{summary_block}"
+    )
+
+    try:
+        client = genai.Client(api_key=api_key)
+        model_id = "-".join(["gemini", "3.5", "flash", "lite"])
+        response = client.models.generate_content(model=model_id, contents=prompt)
+        audit_text = (response.text or "").strip()
+        if audit_text:
+            return f"{summary_block}\n\nAI AUDIT:\n{audit_text}"
+    except Exception as exc:
+        print(f"Gemini audit fallback triggered: {exc}")
+
+    return f"{summary_block}\n\n[Deterministic Audit] API fallback triggered. Keep risk rules unchanged."
+
