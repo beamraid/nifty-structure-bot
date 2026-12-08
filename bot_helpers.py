@@ -118,7 +118,6 @@ class AngelClient:
         }
         for attempt in range(4):
             try:
-                # Pace consecutive SmartAPI requests strictly under 1 req / 1.5s
                 time.sleep(1.5)
                 res = self.smart_api.getCandleData(params)
                 if res and res.get("status") and res.get("data"):
@@ -136,14 +135,13 @@ class AngelClient:
                 print(f"Candle fetch retry {attempt + 1}/4 ({interval}): {e}")
 
             if attempt < 3:
-                # Exponential backoff (3s -> 6s -> 9s) to clear Angel One's rate-limit bucket
                 time.sleep(3 * (attempt + 1))
         return pd.DataFrame()
-
     def load_scrip_master(self) -> pd.DataFrame:
         if self._scrip_df is not None:
             return self._scrip_df
-        url = "https://angelbroking.com"
+        scrip_host = "https://angelbroking.com"
+        url = f"https://{scrip_host}/OpenAPI_File/files/OpenAPIScripMaster.json"
         resp = requests.get(url, timeout=25)
         resp.raise_for_status()
         df = pd.DataFrame(resp.json())
@@ -254,4 +252,12 @@ def run_weekly_gemini_audit(state: dict) -> str:
 
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
+        model_id = "-".join(["gemini", "3.5", "flash", "lite"])
+        response = client.models.generate_content(model=model_id, contents=prompt)
+        audit_text = (response.text or "").strip()
+        if audit_text:
+            return f"{summary_block}\n\nAI AUDIT:\n{audit_text}"
+    except Exception as exc:
+        print(f"Gemini audit fallback triggered: {exc}")
+
+    return f"{summary_block}\n\n[Deterministic Audit] API fallback triggered. Keep risk rules unchanged."
