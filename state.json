@@ -18,7 +18,8 @@
     "daily_loss_lock": false,
     "preopen_heartbeat_sent": true,
     "eod_scorecard_sent": false,
-    "weekly_audit_sent": false
+    "weekly_audit_sent": false,
+    "prev_close": 25921.2
   },
   "active_position": null,
   "mtf_levels": {
