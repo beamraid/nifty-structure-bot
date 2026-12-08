@@ -16,7 +16,7 @@
     "trades_taken": 0,
     "daily_pnl": 0.0,
     "daily_loss_lock": false,
-    "preopen_heartbeat_sent": false,
+    "preopen_heartbeat_sent": true,
     "eod_scorecard_sent": false,
     "weekly_audit_sent": false
   },
