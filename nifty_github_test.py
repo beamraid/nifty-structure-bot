@@ -1,6 +1,7 @@
 import os
 import json
 import math
+import time
 import pandas as pd
 import numpy as np
 from datetime import datetime, time as dt_time
@@ -122,6 +123,8 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
     }
+
+
 def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
     df = df_1h.copy()
     prev_close = df["close"].shift(1)
@@ -162,8 +165,6 @@ def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
         "adx14": float(latest["adx14"]) if not pd.isna(latest["adx14"]) else 18.0,
         "overlap_ratio": float(max(0.0, min(1.0, overlap_ratio)))
     }
-
-
 def evaluate_risk_governor(state: dict) -> tuple:
     cap = state["current_capital"]
     peak = max(state["peak_capital"], cap)
@@ -257,6 +258,8 @@ def format_levels_summary(mtf: dict) -> str:
         f"Monthly Pivot / S3: {m['pivot']} / {m['cam_s3']}\n"
         f"Elliott Fib-Cam Confluence: {cz_str}"
     )
+
+
 def run_agent() -> None:
     now_dt = now_ist()
     run_mode = os.environ.get("RUN_MODE", "run").strip().lower()
@@ -273,7 +276,7 @@ def run_agent() -> None:
             f"Time: {now_dt.strftime('%Y-%m-%d %H:%M IST')}\n"
             f"Angel SmartAPI: Connected | Capital: Rs {state['current_capital']:,.2f}\n"
             f"{levels_txt}\n"
-            f"Status: Armed for 9:10 AM IST Pre-Open Heartbeat."
+            f"Status: Armed for 9:02 AM IST Pre-Open Heartbeat."
         )
         send_telegram(ping_msg)
         print("Manual ping test sent to Telegram.")
@@ -300,23 +303,26 @@ def run_agent() -> None:
             "daily_loss_lock": False,
             "preopen_heartbeat_sent": False,
             "eod_scorecard_sent": False,
-            "weekly_audit_sent": False
+            "weekly_audit_sent": False,
+            "prev_close": None
         }
         state["last_loss_ts"] = None
 
     client = AngelClient()
     client.login()
 
-    daily_df = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
-    if daily_df.empty:
-        send_telegram("WARNING: Angel One SmartAPI returned empty daily candle data. Run skipped safely.")
-        atomic_write_json(STATE_FILE, state)
-        return
-
-    if not state.get("mtf_levels") or cur_time <= dt_time(9, 35):
+    if not state.get("mtf_levels") or state["daily_stats"].get("prev_close") is None or cur_time <= dt_time(9, 35):
+        daily_df = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
+        if daily_df.empty:
+            send_telegram("WARNING: Angel One SmartAPI returned empty daily candle data. Run skipped safely.")
+            atomic_write_json(STATE_FILE, state)
+            return
         state["mtf_levels"] = compute_mtf_and_elliott_levels(daily_df)
+        hist_daily = daily_df[daily_df["timestamp"].dt.strftime("%Y-%m-%d") < today_str]
+        if not hist_daily.empty:
+            state["daily_stats"]["prev_close"] = float(hist_daily["close"].iloc[-1])
 
-    if cur_time >= dt_time(9, 8) and not state["daily_stats"].get("preopen_heartbeat_sent"):
+    if cur_time >= dt_time(9, 1) and not state["daily_stats"].get("preopen_heartbeat_sent"):
         levels_txt = format_levels_summary(state["mtf_levels"])
         send_telegram(
             f"PRE-OPEN HEARTBEAT — Day {state['day_count']}/180 ({today_str})\n"
@@ -325,7 +331,6 @@ def run_agent() -> None:
             f"Scanning active from 9:30 AM IST."
         )
         state["daily_stats"]["preopen_heartbeat_sent"] = True
-
     if cur_time < dt_time(9, 15):
         atomic_write_json(STATE_FILE, state)
         return
@@ -352,12 +357,24 @@ def run_agent() -> None:
 
     df_1h = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_HOUR", 15)
     df_15m = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "FIFTEEN_MINUTE", 5)
-    vix_df = client.fetch_candles("NSE", AngelClient.INDIA_VIX_TOKEN, "FIFTEEN_MINUTE", 3)
 
-    if df_1h.empty or df_15m.empty or vix_df.empty:
-        send_telegram("WARNING: Angel One SmartAPI returned empty intraday candle data. Run skipped safely.")
+    if df_1h.empty or df_15m.empty:
+        send_telegram("WARNING: Angel One SmartAPI returned empty intraday Nifty candle data. Run skipped safely.")
         atomic_write_json(STATE_FILE, state)
         return
+
+    vix_df = client.fetch_candles("NSE", AngelClient.INDIA_VIX_TOKEN, "FIFTEEN_MINUTE", 3)
+    if not vix_df.empty:
+        vix_val = float(vix_df["close"].iloc[-1])
+    else:
+        time.sleep(1.0)
+        vix_ltp_res = client.smart_api.ltpData("NSE", "INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
+        if vix_ltp_res and vix_ltp_res.get("status") and vix_ltp_res.get("data"):
+            vix_val = float(vix_ltp_res["data"]["ltp"])
+        else:
+            send_telegram("WARNING: Angel One SmartAPI returned empty India VIX data. Run skipped safely.")
+            atomic_write_json(STATE_FILE, state)
+            return
 
     latest_bar = df_15m.iloc[-1]
     bar_ts = latest_bar["timestamp"]
@@ -373,7 +390,6 @@ def run_agent() -> None:
     spot_close = float(latest_bar["close"])
     spot_high = float(latest_bar["high"])
     spot_low = float(latest_bar["low"])
-    vix_val = float(vix_df["close"].iloc[-1])
     ind_1h = compute_1h_indicators(df_1h)
     is_expiry_day = (now_dt.weekday() == 3)
 
@@ -448,10 +464,9 @@ def run_agent() -> None:
             atomic_write_json(STATE_FILE, state)
             return
 
-    hist_daily = daily_df[daily_df["timestamp"].dt.strftime("%Y-%m-%d") < today_str]
+    prev_close = state["daily_stats"].get("prev_close")
     today_15m = df_15m[df_15m["timestamp"].dt.strftime("%Y-%m-%d") == today_str]
-    if not hist_daily.empty and not today_15m.empty:
-        prev_close = float(hist_daily["close"].iloc[-1])
+    if prev_close and not today_15m.empty:
         today_open = float(today_15m["open"].iloc[0])
         if abs(today_open - prev_close) / prev_close > 0.0125 and cur_time < dt_time(10, 0):
             atomic_write_json(STATE_FILE, state)
