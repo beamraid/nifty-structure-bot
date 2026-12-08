@@ -116,8 +116,10 @@ class AngelClient:
             "fromdate": from_dt.strftime("%Y-%m-%d 09:15"),
             "todate": to_dt.strftime("%Y-%m-%d %H:%M")
         }
-        for attempt in range(3):
+        for attempt in range(4):
             try:
+                # Pace consecutive SmartAPI requests strictly under 1 req / 1.5s
+                time.sleep(1.5)
                 res = self.smart_api.getCandleData(params)
                 if res and res.get("status") and res.get("data"):
                     df = pd.DataFrame(
@@ -128,9 +130,14 @@ class AngelClient:
                     for col in ["open", "high", "low", "close", "volume"]:
                         df[col] = pd.to_numeric(df[col], errors="coerce")
                     return df.dropna(subset=["open", "high", "low", "close"]).reset_index(drop=True)
+                err_msg = res.get("message", "Empty data") if isinstance(res, dict) else str(res)
+                print(f"Candle fetch empty/blocked (attempt {attempt + 1}/4) [{interval}]: {err_msg}")
             except Exception as e:
-                print(f"Candle fetch retry {attempt + 1} ({interval}): {e}")
-            time.sleep(4)
+                print(f"Candle fetch retry {attempt + 1}/4 ({interval}): {e}")
+
+            if attempt < 3:
+                # Exponential backoff (3s -> 6s -> 9s) to clear Angel One's rate-limit bucket
+                time.sleep(3 * (attempt + 1))
         return pd.DataFrame()
 
     def load_scrip_master(self) -> pd.DataFrame:
@@ -182,6 +189,7 @@ class AngelClient:
         symbol = str(row["symbol"])
         lot_size = int(row["lotsize_num"])
 
+        time.sleep(1.0)
         quote = self.smart_api.getMarketData("FULL", {"NFO": [token]})
         fetched = quote.get("data", {}).get("fetched", [])
         if not fetched:
@@ -208,6 +216,7 @@ class AngelClient:
         }
 
     def get_option_ltp(self, token: str) -> float:
+        time.sleep(1.0)
         res = self.smart_api.ltpData("NFO", "", token)
         if res and res.get("status") and res.get("data"):
             return float(res["data"]["ltp"])
@@ -246,14 +255,3 @@ def run_weekly_gemini_audit(state: dict) -> str:
 
     try:
         client = genai.Client(api_key=api_key)
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-        )
-        audit_text = (response.text or "").strip()
-        if audit_text:
-            return f"{summary_block}\n\nAI AUDIT:\n{audit_text}"
-    except Exception as exc:
-        print(f"Gemini audit fallback triggered: {exc}")
-
-    return f"{summary_block}\n\n[Deterministic Audit] API fallback triggered. Keep risk rules unchanged."
