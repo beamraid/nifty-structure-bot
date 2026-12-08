@@ -143,8 +143,7 @@ class AngelClient:
     def load_scrip_master(self) -> pd.DataFrame:
         if self._scrip_df is not None:
             return self._scrip_df
-        scrip_host = "https://angelbroking.com"
-        url = f"https://{scrip_host}/OpenAPI_File/files/OpenAPIScripMaster.json"
+        url = "https://angelbroking.com"
         resp = requests.get(url, timeout=25)
         resp.raise_for_status()
         df = pd.DataFrame(resp.json())
@@ -255,3 +254,4 @@ def run_weekly_gemini_audit(state: dict) -> str:
 
     try:
         client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
