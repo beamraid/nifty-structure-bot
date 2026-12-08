@@ -8,7 +8,7 @@
   "risk_tier": "BASE_5.2_PCT",
   "loss_streak": 0,
   "day_count": 2,
-  "last_processed_candle_ts": "2026-12-08T11:45:00+05:30",
+  "last_processed_candle_ts": "2026-12-08T12:00:00+05:30",
   "last_loss_ts": null,
   "daily_stats": {
     "date": "2026-12-08",
