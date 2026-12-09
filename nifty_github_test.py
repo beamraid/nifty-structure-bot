@@ -619,7 +619,7 @@ def run_agent() -> None:
     }
     state["daily_stats"]["trades_taken"] += 1
 
-    send_telegram(
+     send_telegram(
         f"ENTRY [{engine_name}] {signal_dir} (PURE_LTP_1H)\n"
         f"Contract: {contract['symbol']} | Lots: {lots} ({total_qty} qty)\n"
         f"Fill Opt: Rs {fill_entry:.2f} | Spot: {spot_close:.2f}\n"
@@ -632,3 +632,4 @@ def run_agent() -> None:
 
 if __name__ == "__main__":
     run_agent()
+   
