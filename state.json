@@ -8,12 +8,12 @@
   "risk_tier": "BASE_5.2_PCT",
   "loss_streak": 0,
   "day_count": 3,
-  "last_processed_candle_ts": "2026-12-09T10:30:00+05:30",
+  "last_processed_candle_ts": "2026-12-09T10:45:00+05:30",
   "last_loss_ts": null,
   "daily_stats": {
     "date": "2026-12-09",
     "day_start_capital": 100000.0,
-    "trades_taken": 0,
+    "trades_taken": 1,
     "daily_pnl": 0.0,
     "daily_loss_lock": false,
     "preopen_heartbeat_sent": true,
@@ -21,7 +21,22 @@
     "weekly_audit_sent": false,
     "prev_close": 25935.35
   },
-  "active_position": null,
+  "active_position": {
+    "engine": "ENGINE_B_FIB_CAM_REVERSAL",
+    "direction": "LONG",
+    "symbol": "NIFTY15DEC2625900CE",
+    "token": "52814",
+    "lot_size": 65,
+    "base_lots": 3,
+    "total_qty": 195,
+    "avg_entry_price": 218.97,
+    "entry_spot": 25889.85,
+    "stop_pts": 40.0,
+    "stop_spot": 25849.85,
+    "pyramided": false,
+    "order_count": 2,
+    "entry_time": "10:47 IST"
+  },
   "mtf_levels": {
     "weekly": {
       "pivot": 25844.85,
