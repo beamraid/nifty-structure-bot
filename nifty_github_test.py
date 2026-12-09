@@ -20,6 +20,7 @@ MAX_LOTS_CAP = 10
 SLIPPAGE_PCT = 0.004
 WATCHDOG_BUFFER_PTS = 50.0
 MAX_SYNTHETIC_1H_BARS = 120
+R_MILESTONES = [1.0, 1.5, 2.0, 2.5, 3.0]
 
 
 def load_state() -> dict:
@@ -297,8 +298,6 @@ def close_active_position(state: dict, exit_opt_ltp: float, spot_price: float, r
         f"Net P&L: Rs {net_pnl:+,.2f} | Capital: Rs {state['current_capital']:,.2f}\n"
         f"Risk Tier: {state['risk_tier']} | Streak: {state['loss_streak']}"
     )
-
-
 def format_levels_summary(mtf: dict) -> str:
     w = mtf["weekly"]
     m = mtf["monthly"]
@@ -309,6 +308,8 @@ def format_levels_summary(mtf: dict) -> str:
         f"Monthly Pivot / S3: {m['pivot']} / {m['cam_s3']}\n"
         f"Elliott Fib-Cam Confluence: {cz_str}"
     )
+
+
 def run_agent() -> None:
     now_dt = now_ist()
     run_mode = os.environ.get("RUN_MODE", "run").strip().lower()
@@ -471,10 +472,22 @@ def run_agent() -> None:
                         f"Stop trailed to Breakeven ({pos['stop_spot']:.2f})"
                     )
 
+            notified = pos.setdefault("notified_r_milestones", [])
+            newly_crossed = [m for m in R_MILESTONES if r_multiple >= m and m not in notified]
+            if newly_crossed:
+                notified.extend(newly_crossed)
+                top_m = max(newly_crossed)
+                unrealized_pnl = round((cur_opt_ltp - pos["avg_entry_price"]) * pos["total_qty"], 2)
+                send_telegram(
+                    f"MILESTONE +{top_m:.1f}R [{pos['engine']}] {pos['symbol']}\n"
+                    f"Spot: {spot_close:.2f} (Entry: {pos['entry_spot']:.2f}) | Live R: {r_multiple:+.2f}R\n"
+                    f"Opt LTP: Rs {cur_opt_ltp:.2f} (Avg: Rs {pos['avg_entry_price']:.2f}) | Qty: {pos['total_qty']}\n"
+                    f"Unrealized MTM: Rs {unrealized_pnl:+,.2f} | Spot Stop: {pos['stop_spot']:.2f}"
+                )
+
         print(f"Position Checked via ltpData: Spot {spot_close:.2f} | Opt LTP {cur_opt_ltp:.2f} | R={r_multiple:+.2f}R")
         atomic_write_json(STATE_FILE, state)
         return
-
     try:
         vix_val = client.get_index_ltp("INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
     except Exception as e:
@@ -583,6 +596,7 @@ def run_agent() -> None:
         "stop_pts": stop_pts,
         "stop_spot": stop_spot,
         "pyramided": False,
+        "notified_r_milestones": [],
         "order_count": 2,
         "entry_time": now_dt.strftime("%H:%M IST")
     }
