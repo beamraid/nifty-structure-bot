@@ -1,6 +1,7 @@
 import os
 import json
 import time
+import random
 import requests
 import pyotp
 import pandas as pd
@@ -96,6 +97,7 @@ class AngelClient:
                 totp = pyotp.TOTP(self.totp_secret).now()
                 session = self.smart_api.generateSession(self.client_code, self.mpin, totp)
                 if session and session.get("status"):
+                    time.sleep(3.5)
                     return
                 raise RuntimeError(f"Angel login failed: {session}")
             except Exception as e:
@@ -104,19 +106,37 @@ class AngelClient:
                 print(f"Login retry {attempt + 1} after error: {e}")
                 time.sleep(5)
 
+    def get_index_ltp(self, symbol_name: str, token: str) -> float:
+        for attempt in range(3):
+            try:
+                time.sleep(0.8)
+                res = self.smart_api.ltpData("NSE", symbol_name, token)
+                if res and res.get("status") and res.get("data"):
+                    return float(res["data"]["ltp"])
+                print(f"Index LTP empty (attempt {attempt + 1}/3) [{symbol_name}]: {res}")
+            except Exception as e:
+                print(f"Index LTP error (attempt {attempt + 1}/3) [{symbol_name}]: {e}")
+            time.sleep(2.0 + random.uniform(0.2, 1.0))
+        raise RuntimeError(f"Failed to fetch live LTP for {symbol_name} ({token})")
+
     def fetch_candles(self, exchange: str, token: str, interval: str, days_back: int) -> pd.DataFrame:
+        if interval not in ("ONE_HOUR", "ONE_DAY"):
+            raise ValueError(f"Unsupported interval '{interval}'. Allowed: ONE_HOUR, ONE_DAY.")
+
         to_dt = now_ist()
-        from_dt = to_dt - timedelta(days=days_back)
+        from_dt = (to_dt - timedelta(days=days_back)).replace(hour=9, minute=15, second=0, microsecond=0)
         params = {
             "exchange": exchange,
             "symboltoken": token,
             "interval": interval,
-            "fromdate": from_dt.strftime("%Y-%m-%d 09:15"),
+            "fromdate": from_dt.strftime("%Y-%m-%d %H:%M"),
             "todate": to_dt.strftime("%Y-%m-%d %H:%M")
         }
+
+        backoff_schedule = [18.0, 35.0, 55.0]
         for attempt in range(4):
             try:
-                time.sleep(1.5)
+                time.sleep(2.5 + random.uniform(0.2, 0.8))
                 res = self.smart_api.getCandleData(params)
                 if res and res.get("status") and res.get("data"):
                     df = pd.DataFrame(
@@ -130,10 +150,12 @@ class AngelClient:
                 err_msg = res.get("message", "Empty data") if isinstance(res, dict) else str(res)
                 print(f"Candle fetch empty/blocked (attempt {attempt + 1}/4) [{interval}]: {err_msg}")
             except Exception as e:
-                print(f"Candle fetch retry {attempt + 1}/4 ({interval}): {e}")
+                err_str = str(e)
+                print(f"Candle fetch retry {attempt + 1}/4 ({interval}): {err_str}")
 
             if attempt < 3:
-                time.sleep(3 * (attempt + 1))
+                wait_sec = backoff_schedule[attempt] + random.uniform(0.5, 2.5)
+                time.sleep(wait_sec)
         return pd.DataFrame()
     def load_scrip_master(self) -> pd.DataFrame:
         if self._scrip_df is not None:
@@ -184,7 +206,7 @@ class AngelClient:
         symbol = str(row["symbol"])
         lot_size = int(row["lotsize_num"])
 
-        time.sleep(1.0)
+        time.sleep(1.2)
         quote = self.smart_api.getMarketData("FULL", {"NFO": [token]})
         fetched = quote.get("data", {}).get("fetched", [])
         if not fetched:
@@ -227,7 +249,7 @@ def run_weekly_gemini_audit(state: dict) -> str:
     roi_pct = ((state["current_capital"] - state["initial_capital"]) / state["initial_capital"]) * 100.0
 
     summary_block = (
-        f"WEEKLY STRATEGY AUDIT (v2.1 Wave-Liquidity)\n"
+        f"WEEKLY STRATEGY AUDIT (v2.2 Watchdog-1H)\n"
         f"Day: {state['day_count']}/180 | Capital: Rs {state['current_capital']:,.2f} ({roi_pct:+.2f}%)\n"
         f"Peak Capital: Rs {state['peak_capital']:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%\n"
         f"Risk Tier: {state.get('risk_tier', 'BASE_5.2_PCT')} | Consecutive Losses: {state.get('consecutive_losses', 0)}\n"
@@ -259,4 +281,3 @@ def run_weekly_gemini_audit(state: dict) -> str:
         print(f"Gemini audit fallback triggered: {exc}")
 
     return f"{summary_block}\n\n[Deterministic Audit] API fallback triggered. Keep risk rules unchanged."
-
