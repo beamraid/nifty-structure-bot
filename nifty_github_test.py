@@ -22,6 +22,8 @@ WATCHDOG_BUFFER_PTS = 50.0
 MAX_SYNTHETIC_1H_BARS = 120
 R_MILESTONES = [1.0, 1.5, 2.0, 2.5, 3.0]
 TRAIL_STEPS = [(1.0, 0.0, "Breakeven"), (1.5, 0.5, "+0.5R Lock"), (2.0, 1.0, "+1.0R Lock")]
+ACTIVE_POLL_SECONDS = 15
+MAX_ACTIVE_LOOP_SECONDS = 840
 
 
 def load_state() -> dict:
@@ -127,7 +129,6 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
     }
-
 def get_nse_hour_bucket(dt: datetime) -> str:
     mins_since_open = (dt.hour * 60 + dt.minute) - (9 * 60 + 15)
     bucket_idx = max(0, mins_since_open // 60)
@@ -300,7 +301,6 @@ def close_active_position(state: dict, exit_opt_ltp: float, spot_price: float, r
         f"Net P&L: Rs {net_pnl:+,.2f} | Capital: Rs {state['current_capital']:,.2f}\n"
         f"Risk Tier: {state['risk_tier']} | Streak: {state['loss_streak']}"
     )
-
 def format_levels_summary(mtf: dict) -> str:
     w = mtf["weekly"]
     m = mtf["monthly"]
@@ -313,6 +313,143 @@ def format_levels_summary(mtf: dict) -> str:
     )
 
 
+def monitor_active_position_realtime(client: AngelClient, state: dict, initial_spot: float) -> None:
+    loop_start_ts = time.time()
+    spot_close = initial_spot
+    last_checked_summary = ""
+
+    while True:
+        pos = state.get("active_position")
+        if not pos:
+            break
+
+        now_dt = now_ist()
+        cur_time = now_dt.time()
+        is_expiry_day = (now_dt.weekday() == 3)
+
+        if time.time() - loop_start_ts > 1.0:
+            try:
+                spot_close = client.get_index_ltp("Nifty 50", AngelClient.NIFTY_SPOT_TOKEN)
+            except Exception as e:
+                print(f"[{now_dt.strftime('%H:%M:%S IST')}] Transient Spot LTP error ({e}); retrying in {ACTIVE_POLL_SECONDS}s...")
+                if time.time() - loop_start_ts >= MAX_ACTIVE_LOOP_SECONDS:
+                    break
+                time.sleep(ACTIVE_POLL_SECONDS)
+                continue
+
+        df_1h = update_synthetic_1h_bars(state, spot_close, now_dt)
+        ind_1h = compute_indicators(df_1h)
+
+        try:
+            cur_opt_ltp = client.get_option_ltp(pos["token"])
+        except Exception as e:
+            print(f"[{now_dt.strftime('%H:%M:%S IST')}] Transient Option LTP error ({e}); retrying in {ACTIVE_POLL_SECONDS}s...")
+            if time.time() - loop_start_ts >= MAX_ACTIVE_LOOP_SECONDS:
+                break
+            time.sleep(ACTIVE_POLL_SECONDS)
+            continue
+
+        spot_move = (spot_close - pos["entry_spot"]) if pos["direction"] == "LONG" else (pos["entry_spot"] - spot_close)
+        risk_pts = pos["stop_pts"]
+        r_multiple = spot_move / risk_pts if risk_pts > 0 else 0.0
+        state_changed = False
+
+        if is_expiry_day and cur_time >= dt_time(14, 15):
+            close_active_position(state, cur_opt_ltp, spot_close, "THURSDAY_215PM_CUTOFF", now_dt)
+            state_changed = True
+        elif cur_time >= dt_time(15, 15):
+            close_active_position(state, cur_opt_ltp, spot_close, "EOD_315PM_SQUAREOFF", now_dt)
+            state_changed = True
+        elif (pos["direction"] == "LONG" and spot_close <= pos["stop_spot"]) or (
+            pos["direction"] == "SHORT" and spot_close >= pos["stop_spot"]
+        ):
+            close_active_position(state, cur_opt_ltp, spot_close, "STOP_LOSS_HIT", now_dt)
+            state_changed = True
+        elif ind_1h["bar_count"] >= 9 and r_multiple >= 1.2 and (
+            (pos["direction"] == "LONG" and spot_close < ind_1h["ema9"]) or
+            (pos["direction"] == "SHORT" and spot_close > ind_1h["ema9"])
+        ):
+            close_active_position(state, cur_opt_ltp, spot_close, "1H_EMA9_TRAIL_EXIT", now_dt)
+            state_changed = True
+        else:
+            prev_stop = pos["stop_spot"]
+            trail_reasons = []
+
+            if pos["engine"] == "ENGINE_A_WAVE_IMPULSE" and not pos.get("pyramided") and r_multiple >= 1.0:
+                add_lots = max(1, pos["base_lots"] // 2)
+                if pos["base_lots"] + add_lots <= MAX_LOTS_CAP:
+                    add_qty = add_lots * pos["lot_size"]
+                    fill_add = round(cur_opt_ltp * (1.0 + SLIPPAGE_PCT), 2)
+                    old_cost = pos["avg_entry_price"] * pos["total_qty"]
+                    new_cost = fill_add * add_qty
+                    pos["total_qty"] += add_qty
+                    pos["avg_entry_price"] = round((old_cost + new_cost) / pos["total_qty"], 2)
+                    pos["pyramided"] = True
+                    pos["order_count"] = pos.get("order_count", 2) + 1
+                    pos["stop_spot"] = pos["entry_spot"]
+                    send_telegram(
+                        f"PYRAMID +50% [{pos['symbol']}] at +1R\n"
+                        f"Added {add_lots} lots @ Rs {fill_add:.2f} | New Avg: Rs {pos['avg_entry_price']:.2f}\n"
+                        f"Stop trailed to Breakeven ({pos['stop_spot']:.2f})"
+                    )
+                    prev_stop = pos["stop_spot"]
+                    state_changed = True
+
+            for trig_r, lock_r, label in TRAIL_STEPS:
+                if r_multiple >= trig_r:
+                    candidate_stop = round(
+                        pos["entry_spot"] + lock_r * risk_pts if pos["direction"] == "LONG"
+                        else pos["entry_spot"] - lock_r * risk_pts,
+                        2
+                    )
+                    if (pos["direction"] == "LONG" and candidate_stop > pos["stop_spot"]) or (
+                        pos["direction"] == "SHORT" and candidate_stop < pos["stop_spot"]
+                    ):
+                        pos["stop_spot"] = candidate_stop
+                        trail_reasons.append(f"{label} @ +{trig_r:.1f}R")
+
+            if pos["stop_spot"] != prev_stop:
+                send_telegram(
+                    f"TRAILING STOP UPDATED [{pos['engine']}] {pos['symbol']}\n"
+                    f"New Spot Stop: {pos['stop_spot']:.2f} (Prev: {prev_stop:.2f})\n"
+                    f"Trigger: {trail_reasons[-1]} | Live Spot: {spot_close:.2f} ({r_multiple:+.2f}R)"
+                )
+                state_changed = True
+
+            notified = pos.setdefault("notified_r_milestones", [])
+            newly_crossed = [m for m in R_MILESTONES if r_multiple >= m and m not in notified]
+            if newly_crossed:
+                notified.extend(newly_crossed)
+                top_m = max(newly_crossed)
+                unrealized_pnl = round((cur_opt_ltp - pos["avg_entry_price"]) * pos["total_qty"], 2)
+                send_telegram(
+                    f"MILESTONE +{top_m:.1f}R [{pos['engine']}] {pos['symbol']}\n"
+                    f"Spot: {spot_close:.2f} (Entry: {pos['entry_spot']:.2f}) | Live R: {r_multiple:+.2f}R\n"
+                    f"Opt LTP: Rs {cur_opt_ltp:.2f} (Avg: Rs {pos['avg_entry_price']:.2f}) | Qty: {pos['total_qty']}\n"
+                    f"Unrealized MTM: Rs {unrealized_pnl:+,.2f} | Spot Stop: {pos['stop_spot']:.2f}"
+                )
+                state_changed = True
+
+        last_checked_summary = (
+            f"[{now_dt.strftime('%H:%M:%S IST')}] Live Poll: Spot {spot_close:.2f} | "
+            f"Opt LTP {cur_opt_ltp:.2f} | R={r_multiple:+.2f}R"
+        )
+
+        if state_changed:
+            print(last_checked_summary)
+            atomic_write_json(STATE_FILE, state)
+
+        if not state.get("active_position"):
+            break
+
+        if time.time() - loop_start_ts >= MAX_ACTIVE_LOOP_SECONDS:
+            break
+
+        time.sleep(ACTIVE_POLL_SECONDS)
+
+    if last_checked_summary:
+        print(f"Handoff Summary: {last_checked_summary}")
+    atomic_write_json(STATE_FILE, state)
 def run_agent() -> None:
     now_dt = now_ist()
     run_mode = os.environ.get("RUN_MODE", "run").strip().lower()
@@ -326,11 +463,11 @@ def run_agent() -> None:
         mtf = state.get("mtf_levels", {})
         levels_txt = format_levels_summary(mtf) if mtf else "MTF levels cached at pre-open."
         ping_msg = (
-            f"SYSTEM PING OK — Nifty Agent (v2.3 Pure-ltpData-1H)\n"
+            f"SYSTEM PING OK — Nifty Agent (v2.4 Active-15s-ltpData)\n"
             f"Time: {now_dt.strftime('%Y-%m-%d %H:%M IST')}\n"
             f"Spot: {live_spot:.2f} | VIX: {live_vix:.2f} | Capital: Rs {state['current_capital']:,.2f}\n"
             f"{levels_txt}\n"
-            f"Status: Zero-getCandleData intraday mode active."
+            f"Status: 15s Active-Trade Real-Time Loop armed."
         )
         send_telegram(ping_msg)
         print("Manual ping test sent to Telegram.")
@@ -384,7 +521,7 @@ def run_agent() -> None:
             f"PRE-OPEN HEARTBEAT — Day {state['day_count']}/180 ({today_str})\n"
             f"Capital: Rs {state['current_capital']:,.2f} | Tier: {state['risk_tier']}\n"
             f"{levels_txt}\n"
-            f"Pure-ltpData 1H Watchdog armed from 9:30 AM IST."
+            f"Pure-ltpData 1H Watchdog + 15s Active-Trade Guard armed."
         )
         state["daily_stats"]["preopen_heartbeat_sent"] = True
 
@@ -431,90 +568,15 @@ def run_agent() -> None:
 
     print(f"Watchdog Active: Nifty Spot {live_spot:.2f} | Active Pos: {bool(pos)} | {zone_reason}")
 
+    if pos:
+        monitor_active_position_realtime(client, state, live_spot)
+        return
+
     latest_bar = df_1h.iloc[-1]
     spot_close = live_spot
     spot_high = float(latest_bar["high"])
     spot_low = float(latest_bar["low"])
     is_expiry_day = (now_dt.weekday() == 3)
-
-    if pos:
-        cur_opt_ltp = client.get_option_ltp(pos["token"])
-        spot_move = (spot_close - pos["entry_spot"]) if pos["direction"] == "LONG" else (pos["entry_spot"] - spot_close)
-        risk_pts = pos["stop_pts"]
-        r_multiple = spot_move / risk_pts if risk_pts > 0 else 0.0
-
-        if is_expiry_day and cur_time >= dt_time(14, 15):
-            close_active_position(state, cur_opt_ltp, spot_close, "THURSDAY_215PM_CUTOFF", now_dt)
-        elif cur_time >= dt_time(15, 15):
-            close_active_position(state, cur_opt_ltp, spot_close, "EOD_315PM_SQUAREOFF", now_dt)
-        elif (pos["direction"] == "LONG" and spot_close <= pos["stop_spot"]) or (
-            pos["direction"] == "SHORT" and spot_close >= pos["stop_spot"]
-        ):
-            close_active_position(state, cur_opt_ltp, spot_close, "STOP_LOSS_HIT", now_dt)
-        elif ind_1h["bar_count"] >= 9 and r_multiple >= 1.2 and (
-            (pos["direction"] == "LONG" and spot_close < ind_1h["ema9"]) or
-            (pos["direction"] == "SHORT" and spot_close > ind_1h["ema9"])
-        ):
-            close_active_position(state, cur_opt_ltp, spot_close, "1H_EMA9_TRAIL_EXIT", now_dt)
-        else:
-            prev_stop = pos["stop_spot"]
-            trail_reasons = []
-
-            if pos["engine"] == "ENGINE_A_WAVE_IMPULSE" and not pos.get("pyramided") and r_multiple >= 1.0:
-                add_lots = max(1, pos["base_lots"] // 2)
-                if pos["base_lots"] + add_lots <= MAX_LOTS_CAP:
-                    add_qty = add_lots * pos["lot_size"]
-                    fill_add = round(cur_opt_ltp * (1.0 + SLIPPAGE_PCT), 2)
-                    old_cost = pos["avg_entry_price"] * pos["total_qty"]
-                    new_cost = fill_add * add_qty
-                    pos["total_qty"] += add_qty
-                    pos["avg_entry_price"] = round((old_cost + new_cost) / pos["total_qty"], 2)
-                    pos["pyramided"] = True
-                    pos["order_count"] = pos.get("order_count", 2) + 1
-                    pos["stop_spot"] = pos["entry_spot"]
-                    send_telegram(
-                        f"PYRAMID +50% [{pos['symbol']}] at +1R\n"
-                        f"Added {add_lots} lots @ Rs {fill_add:.2f} | New Avg: Rs {pos['avg_entry_price']:.2f}\n"
-                        f"Stop trailed to Breakeven ({pos['stop_spot']:.2f})"
-                    )
-                    prev_stop = pos["stop_spot"]
-
-            for trig_r, lock_r, label in TRAIL_STEPS:
-                if r_multiple >= trig_r:
-                    candidate_stop = round(
-                        pos["entry_spot"] + lock_r * risk_pts if pos["direction"] == "LONG"
-                        else pos["entry_spot"] - lock_r * risk_pts,
-                        2
-                    )
-                    if (pos["direction"] == "LONG" and candidate_stop > pos["stop_spot"]) or (
-                        pos["direction"] == "SHORT" and candidate_stop < pos["stop_spot"]
-                    ):
-                        pos["stop_spot"] = candidate_stop
-                        trail_reasons.append(f"{label} @ +{trig_r:.1f}R")
-
-            if pos["stop_spot"] != prev_stop:
-                send_telegram(
-                    f"TRAILING STOP UPDATED [{pos['engine']}] {pos['symbol']}\n"
-                    f"New Spot Stop: {pos['stop_spot']:.2f} (Prev: {prev_stop:.2f})\n"
-                    f"Trigger: {trail_reasons[-1]} | Live Spot: {spot_close:.2f} ({r_multiple:+.2f}R)"
-                )
-
-            notified = pos.setdefault("notified_r_milestones", [])
-            newly_crossed = [m for m in R_MILESTONES if r_multiple >= m and m not in notified]
-            if newly_crossed:
-                notified.extend(newly_crossed)
-                top_m = max(newly_crossed)
-                unrealized_pnl = round((cur_opt_ltp - pos["avg_entry_price"]) * pos["total_qty"], 2)
-                send_telegram(
-                    f"MILESTONE +{top_m:.1f}R [{pos['engine']}] {pos['symbol']}\n"
-                    f"Spot: {spot_close:.2f} (Entry: {pos['entry_spot']:.2f}) | Live R: {r_multiple:+.2f}R\n"
-                                        f"Opt LTP: Rs {cur_opt_ltp:.2f} (Avg: Rs {pos['avg_entry_price']:.2f}) | Qty: {pos['total_qty']}\n"
-                    f"Unrealized MTM: Rs {unrealized_pnl:+,.2f} | Spot Stop: {pos['stop_spot']:.2f}"
-                )
-
-        print(f"Position Checked via ltpData: Spot {spot_close:.2f} | Opt LTP {cur_opt_ltp:.2f} | R={r_multiple:+.2f}R")
-        atomic_write_json(STATE_FILE, state)
-        return
 
     try:
         vix_val = client.get_index_ltp("INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
@@ -628,10 +690,10 @@ def run_agent() -> None:
         "order_count": 2,
         "entry_time": now_dt.strftime("%H:%M IST")
     }
-    state["daily_stats"]["trades_taken"] += 1
+     state["daily_stats"]["trades_taken"] += 1
 
     send_telegram(
-        f"ENTRY [{engine_name}] {signal_dir} (PURE_LTP_1H)\n"
+        f"ENTRY [{engine_name}] {signal_dir} (15S_LIVE_GUARD)\n"
         f"Contract: {contract['symbol']} | Lots: {lots} ({total_qty} qty)\n"
         f"Fill Opt: Rs {fill_entry:.2f} | Spot: {spot_close:.2f}\n"
         f"Spot Stop: {stop_spot:.2f} (-{stop_pts} pts) | VIX: {vix_val:.2f}\n"
@@ -639,8 +701,9 @@ def run_agent() -> None:
     )
 
     atomic_write_json(STATE_FILE, state)
+    monitor_active_position_realtime(client, state, spot_close)
 
 
 if __name__ == "__main__":
     run_agent()
-
+   
