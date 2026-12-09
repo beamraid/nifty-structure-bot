@@ -17,7 +17,7 @@
     "daily_pnl": 3219.45,
     "daily_loss_lock": false,
     "preopen_heartbeat_sent": true,
-    "eod_scorecard_sent": false,
+    "eod_scorecard_sent": true,
     "weekly_audit_sent": false,
     "prev_close": 25935.35,
     "mtf_cached_today": true
