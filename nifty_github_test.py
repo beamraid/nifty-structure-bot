@@ -127,6 +127,7 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
     }
+
 def get_nse_hour_bucket(dt: datetime) -> str:
     mins_since_open = (dt.hour * 60 + dt.minute) - (9 * 60 + 15)
     bucket_idx = max(0, mins_since_open // 60)
@@ -299,6 +300,7 @@ def close_active_position(state: dict, exit_opt_ltp: float, spot_price: float, r
         f"Net P&L: Rs {net_pnl:+,.2f} | Capital: Rs {state['current_capital']:,.2f}\n"
         f"Risk Tier: {state['risk_tier']} | Streak: {state['loss_streak']}"
     )
+
 def format_levels_summary(mtf: dict) -> str:
     w = mtf["weekly"]
     m = mtf["monthly"]
@@ -506,6 +508,14 @@ def run_agent() -> None:
                 send_telegram(
                     f"MILESTONE +{top_m:.1f}R [{pos['engine']}] {pos['symbol']}\n"
                     f"Spot: {spot_close:.2f} (Entry: {pos['entry_spot']:.2f}) | Live R: {r_multiple:+.2f}R\n"
+                                        f"Opt LTP: Rs {cur_opt_ltp:.2f} (Avg: Rs {pos['avg_entry_price']:.2f}) | Qty: {pos['total_qty']}\n"
+                    f"Unrealized MTM: Rs {unrealized_pnl:+,.2f} | Spot Stop: {pos['stop_spot']:.2f}"
+                )
+
+        print(f"Position Checked via ltpData: Spot {spot_close:.2f} | Opt LTP {cur_opt_ltp:.2f} | R={r_multiple:+.2f}R")
+        atomic_write_json(STATE_FILE, state)
+        return
+
     try:
         vix_val = client.get_index_ltp("INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
     except Exception as e:
@@ -633,3 +643,4 @@ def run_agent() -> None:
 
 if __name__ == "__main__":
     run_agent()
+
