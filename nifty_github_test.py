@@ -505,6 +505,7 @@ def run_agent() -> None:
                 unrealized_pnl = round((cur_opt_ltp - pos["avg_entry_price"]) * pos["total_qty"], 2)
                 send_telegram(
                     f"MILESTONE +{top_m:.1f}R [{pos['engine']}] {pos['symbol']}\n"
+                    f"Spot: {spot_close:.2f} (Entry: {pos['entry_spot']:.2f}) | Live R: {r_multiple:+.2f}R\n"
     try:
         vix_val = client.get_index_ltp("INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
     except Exception as e:
@@ -619,7 +620,7 @@ def run_agent() -> None:
     }
     state["daily_stats"]["trades_taken"] += 1
 
-     send_telegram(
+    send_telegram(
         f"ENTRY [{engine_name}] {signal_dir} (PURE_LTP_1H)\n"
         f"Contract: {contract['symbol']} | Lots: {lots} ({total_qty} qty)\n"
         f"Fill Opt: Rs {fill_entry:.2f} | Spot: {spot_close:.2f}\n"
@@ -632,4 +633,3 @@ def run_agent() -> None:
 
 if __name__ == "__main__":
     run_agent()
-   
