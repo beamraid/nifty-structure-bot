@@ -18,6 +18,7 @@ from bot_helpers import (
 STATE_FILE = "state.json"
 MAX_LOTS_CAP = 10
 SLIPPAGE_PCT = 0.004
+WATCHDOG_BUFFER_PTS = 50.0
 
 
 def load_state() -> dict:
@@ -123,41 +124,39 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
     }
-
-
-def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
-    df = df_1h.copy()
-    prev_close = df["close"].shift(1)
+def compute_indicators(df: pd.DataFrame) -> dict:
+    data = df.copy()
+    prev_close = data["close"].shift(1)
     tr = pd.concat([
-        df["high"] - df["low"],
-        (df["high"] - prev_close).abs(),
-        (df["low"] - prev_close).abs()
+        data["high"] - data["low"],
+        (data["high"] - prev_close).abs(),
+        (data["low"] - prev_close).abs()
     ], axis=1).max(axis=1)
-    df["atr14"] = tr.rolling(14).mean()
-    df["ema9"] = df["close"].ewm(span=9, adjust=False).mean()
+    data["atr14"] = tr.rolling(14).mean()
+    data["ema9"] = data["close"].ewm(span=9, adjust=False).mean()
 
-    delta = df["close"].diff()
+    delta = data["close"].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = (-delta.clip(upper=0)).rolling(14).mean()
     rs = gain / loss.replace(0, np.nan)
-    df["rsi14"] = 100.0 - (100.0 / (1.0 + rs))
+    data["rsi14"] = 100.0 - (100.0 / (1.0 + rs))
 
-    up_move = df["high"].diff()
-    down_move = -df["low"].diff()
+    up_move = data["high"].diff()
+    down_move = -data["low"].diff()
     plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
     minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
     atr_smooth = tr.rolling(14).mean().replace(0, np.nan)
     plus_di = 100.0 * pd.Series(plus_dm).rolling(14).mean() / atr_smooth
     minus_di = 100.0 * pd.Series(minus_dm).rolling(14).mean() / atr_smooth
     dx = 100.0 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
-    df["adx14"] = dx.rolling(14).mean()
+    data["adx14"] = dx.rolling(14).mean()
 
-    recent4 = df.tail(4)
+    recent4 = data.tail(4)
     total_range = recent4["high"].max() - recent4["low"].min()
     sum_bars = (recent4["high"] - recent4["low"]).sum()
     overlap_ratio = 1.0 - (total_range / sum_bars) if sum_bars > 0 else 1.0
 
-    latest = df.iloc[-1]
+    latest = data.iloc[-1]
     return {
         "atr14": float(latest["atr14"]) if not pd.isna(latest["atr14"]) else 30.0,
         "ema9": float(latest["ema9"]),
@@ -165,6 +164,24 @@ def compute_1h_indicators(df_1h: pd.DataFrame) -> dict:
         "adx14": float(latest["adx14"]) if not pd.isna(latest["adx14"]) else 18.0,
         "overlap_ratio": float(max(0.0, min(1.0, overlap_ratio)))
     }
+
+
+def is_spot_near_trigger_zone(spot: float, mtf: dict, buffer_pts: float = WATCHDOG_BUFFER_PTS) -> tuple[bool, str]:
+    w_r3 = mtf["weekly"]["cam_r3"]
+    w_s3 = mtf["weekly"]["cam_s3"]
+
+    if spot >= (w_r3 - buffer_pts):
+        return True, f"Near/above Weekly Cam R3 ({w_r3})"
+    if spot <= (w_s3 + buffer_pts):
+        return True, f"Near/below Weekly Cam S3 ({w_s3})"
+
+    for cz in mtf.get("confluence_zones", []):
+        if abs(spot - cz) <= (35.0 + buffer_pts):
+            return True, f"Near Fib-Cam Confluence Zone ({cz})"
+
+    return False, "No level breached"
+
+
 def evaluate_risk_governor(state: dict) -> tuple:
     cap = state["current_capital"]
     peak = max(state["peak_capital"], cap)
@@ -259,7 +276,6 @@ def format_levels_summary(mtf: dict) -> str:
         f"Elliott Fib-Cam Confluence: {cz_str}"
     )
 
-
 def run_agent() -> None:
     now_dt = now_ist()
     run_mode = os.environ.get("RUN_MODE", "run").strip().lower()
@@ -272,7 +288,7 @@ def run_agent() -> None:
         mtf = compute_mtf_and_elliott_levels(daily_df) if not daily_df.empty else {}
         levels_txt = format_levels_summary(mtf) if mtf else "MTF levels pending market data."
         ping_msg = (
-            f"SYSTEM PING OK — Nifty Agent (v2.1 Wave-Liquidity)\n"
+            f"SYSTEM PING OK — Nifty Agent (v2.2 Watchdog-1H)\n"
             f"Time: {now_dt.strftime('%Y-%m-%d %H:%M IST')}\n"
             f"Angel SmartAPI: Connected | Capital: Rs {state['current_capital']:,.2f}\n"
             f"{levels_txt}\n"
@@ -304,14 +320,17 @@ def run_agent() -> None:
             "preopen_heartbeat_sent": False,
             "eod_scorecard_sent": False,
             "weekly_audit_sent": False,
-            "prev_close": None
+            "prev_close": None,
+            "mtf_cached_today": False
         }
         state["last_loss_ts"] = None
 
     client = AngelClient()
     client.login()
 
-    if not state.get("mtf_levels") or state["daily_stats"].get("prev_close") is None or cur_time <= dt_time(9, 35):
+    if not state.get("mtf_levels") or state["daily_stats"].get("prev_close") is None or (
+        cur_time >= dt_time(9, 30) and not state["daily_stats"].get("mtf_cached_today")
+    ):
         daily_df = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
         if daily_df.empty:
             send_telegram("WARNING: Angel One SmartAPI returned empty daily candle data. Run skipped safely.")
@@ -321,6 +340,8 @@ def run_agent() -> None:
         hist_daily = daily_df[daily_df["timestamp"].dt.strftime("%Y-%m-%d") < today_str]
         if not hist_daily.empty:
             state["daily_stats"]["prev_close"] = float(hist_daily["close"].iloc[-1])
+        if cur_time >= dt_time(9, 30):
+            state["daily_stats"]["mtf_cached_today"] = True
 
     if cur_time >= dt_time(9, 1) and not state["daily_stats"].get("preopen_heartbeat_sent"):
         levels_txt = format_levels_summary(state["mtf_levels"])
@@ -328,9 +349,10 @@ def run_agent() -> None:
             f"PRE-OPEN HEARTBEAT — Day {state['day_count']}/180 ({today_str})\n"
             f"Capital: Rs {state['current_capital']:,.2f} | Tier: {state['risk_tier']}\n"
             f"{levels_txt}\n"
-            f"Scanning active from 9:30 AM IST."
+            f"ltpData Watchdog armed from 9:30 AM IST."
         )
         state["daily_stats"]["preopen_heartbeat_sent"] = True
+
     if cur_time < dt_time(9, 15):
         atomic_write_json(STATE_FILE, state)
         return
@@ -355,45 +377,47 @@ def run_agent() -> None:
         atomic_write_json(STATE_FILE, state)
         return
 
-    df_1h = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_HOUR", 15)
-    df_15m = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "FIFTEEN_MINUTE", 5)
-
-    if df_1h.empty or df_15m.empty:
-        send_telegram("WARNING: Angel One SmartAPI returned empty intraday Nifty candle data. Run skipped safely.")
+    try:
+        live_spot = client.get_index_ltp("Nifty 50", AngelClient.NIFTY_SPOT_TOKEN)
+    except Exception as e:
+        send_telegram(f"WARNING: Unable to fetch live Nifty 50 LTP ({e}). Run skipped safely.")
         atomic_write_json(STATE_FILE, state)
         return
-
-    vix_df = client.fetch_candles("NSE", AngelClient.INDIA_VIX_TOKEN, "FIFTEEN_MINUTE", 3)
-    if not vix_df.empty:
-        vix_val = float(vix_df["close"].iloc[-1])
-    else:
-        time.sleep(1.0)
-        vix_ltp_res = client.smart_api.ltpData("NSE", "INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
-        if vix_ltp_res and vix_ltp_res.get("status") and vix_ltp_res.get("data"):
-            vix_val = float(vix_ltp_res["data"]["ltp"])
-        else:
-            send_telegram("WARNING: Angel One SmartAPI returned empty India VIX data. Run skipped safely.")
-            atomic_write_json(STATE_FILE, state)
-            return
-
-    latest_bar = df_15m.iloc[-1]
-    bar_ts = latest_bar["timestamp"]
-    if bar_ts.tzinfo is None:
-        bar_ts = bar_ts.tz_localize(IST)
-    age_mins = (now_dt - bar_ts).total_seconds() / 60.0
-    if age_mins > 18.0:
-        print(f"Stale 15m candle ({age_mins:.1f}m old). Waiting for fresh bar.")
-        atomic_write_json(STATE_FILE, state)
-        return
-
-    bar_ts_str = bar_ts.isoformat()
-    spot_close = float(latest_bar["close"])
-    spot_high = float(latest_bar["high"])
-    spot_low = float(latest_bar["low"])
-    ind_1h = compute_1h_indicators(df_1h)
-    is_expiry_day = (now_dt.weekday() == 3)
 
     pos = state.get("active_position")
+    near_zone, zone_reason = is_spot_near_trigger_zone(live_spot, state["mtf_levels"])
+
+    if not pos and not near_zone:
+        print(f"Watchdog Pass: Nifty Spot {live_spot:.2f} | {zone_reason}. Zero historical candle calls made.")
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    print(f"Watchdog Wakeup: Nifty Spot {live_spot:.2f} | Active Pos: {bool(pos)} | {zone_reason}")
+    timeframe_used = "ONE_HOUR"
+    df_tf = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_HOUR", 14)
+    if df_tf.empty:
+        print("ONE_HOUR blocked/empty after backoff; falling back to ONE_DAY + live ltpData.")
+        df_tf = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
+        timeframe_used = "ONE_DAY_FALLBACK"
+
+    if df_tf.empty:
+        send_telegram("WARNING: Angel One SmartAPI blocked both ONE_HOUR and ONE_DAY candle feeds. Run skipped safely.")
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    try:
+        vix_val = client.get_index_ltp("INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
+    except Exception as e:
+        send_telegram(f"WARNING: Unable to fetch live India VIX LTP ({e}). Run skipped safely.")
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    latest_bar = df_tf.iloc[-1]
+    spot_close = live_spot
+    spot_high = max(float(latest_bar["high"]), live_spot)
+    spot_low = min(float(latest_bar["low"]), live_spot)
+    ind_tf = compute_indicators(df_tf)
+    is_expiry_day = (now_dt.weekday() == 3)
 
     if pos:
         cur_opt_ltp = client.get_option_ltp(pos["token"])
@@ -410,10 +434,10 @@ def run_agent() -> None:
         ):
             close_active_position(state, cur_opt_ltp, spot_close, "STOP_LOSS_HIT", now_dt)
         elif r_multiple >= 1.2 and (
-            (pos["direction"] == "LONG" and spot_close < ind_1h["ema9"]) or
-            (pos["direction"] == "SHORT" and spot_close > ind_1h["ema9"])
+            (pos["direction"] == "LONG" and spot_close < ind_tf["ema9"]) or
+            (pos["direction"] == "SHORT" and spot_close > ind_tf["ema9"])
         ):
-            close_active_position(state, cur_opt_ltp, spot_close, "1H_EMA9_TRAIL_EXIT", now_dt)
+            close_active_position(state, cur_opt_ltp, spot_close, "EMA9_TRAIL_EXIT", now_dt)
         else:
             if pos["engine"] == "ENGINE_A_WAVE_IMPULSE" and not pos.get("pyramided") and r_multiple >= 1.0:
                 add_lots = max(1, pos["base_lots"] // 2)
@@ -433,14 +457,8 @@ def run_agent() -> None:
                         f"Stop trailed to Breakeven ({pos['stop_spot']:.2f})"
                     )
 
-        state["last_processed_candle_ts"] = bar_ts_str
         atomic_write_json(STATE_FILE, state)
         return
-
-    if state["last_processed_candle_ts"] == bar_ts_str:
-        return
-
-    state["last_processed_candle_ts"] = bar_ts_str
 
     if state["daily_stats"].get("daily_loss_lock"):
         atomic_write_json(STATE_FILE, state)
@@ -465,9 +483,9 @@ def run_agent() -> None:
             return
 
     prev_close = state["daily_stats"].get("prev_close")
-    today_15m = df_15m[df_15m["timestamp"].dt.strftime("%Y-%m-%d") == today_str]
-    if prev_close and not today_15m.empty:
-        today_open = float(today_15m["open"].iloc[0])
+    today_bars = df_tf[df_tf["timestamp"].dt.strftime("%Y-%m-%d") == today_str]
+    if prev_close and not today_bars.empty:
+        today_open = float(today_bars["open"].iloc[0])
         if abs(today_open - prev_close) / prev_close > 0.0125 and cur_time < dt_time(10, 0):
             atomic_write_json(STATE_FILE, state)
             return
@@ -481,11 +499,11 @@ def run_agent() -> None:
     signal_dir = None
     engine_name = None
 
-    if vix_val >= 13.5 and ind_1h["adx14"] > 22.0 and ind_1h["overlap_ratio"] < 0.60:
-        if spot_close > w_r3 and spot_close > m_piv and ind_1h["rsi14"] > 60.0:
+    if timeframe_used == "ONE_HOUR" and vix_val >= 13.5 and ind_tf["adx14"] > 22.0 and ind_tf["overlap_ratio"] < 0.60:
+        if spot_close > w_r3 and spot_close > m_piv and ind_tf["rsi14"] > 60.0:
             signal_dir = "LONG"
             engine_name = "ENGINE_A_WAVE_IMPULSE"
-        elif spot_close < w_s3 and spot_close < m_piv and ind_1h["rsi14"] < 40.0:
+        elif spot_close < w_s3 and spot_close < m_piv and ind_tf["rsi14"] < 40.0:
             signal_dir = "SHORT"
             engine_name = "ENGINE_A_WAVE_IMPULSE"
 
@@ -518,7 +536,8 @@ def run_agent() -> None:
 
     risk_pct, risk_tier = evaluate_risk_governor(state)
     risk_budget_inr = state["current_capital"] * risk_pct
-    stop_pts = max(20.0, min(40.0, round(ind_1h["atr14"] * 0.75, 1)))
+    raw_atr_stop = ind_tf["atr14"] * 0.75 if timeframe_used == "ONE_HOUR" else ind_tf["atr14"] * 0.25
+    stop_pts = max(20.0, min(40.0, round(raw_atr_stop, 1)))
     delta_est = 0.62 if is_expiry_day else 0.52
     opt_risk_per_unit = stop_pts * delta_est
     lot_size = contract["lot_size"]
@@ -549,7 +568,7 @@ def run_agent() -> None:
     state["daily_stats"]["trades_taken"] += 1
 
     send_telegram(
-        f"ENTRY [{engine_name}] {signal_dir}\n"
+        f"ENTRY [{engine_name}] {signal_dir} ({timeframe_used})\n"
         f"Contract: {contract['symbol']} | Lots: {lots} ({total_qty} qty)\n"
         f"Fill Opt: Rs {fill_entry:.2f} | Spot: {spot_close:.2f}\n"
         f"Spot Stop: {stop_spot:.2f} (-{stop_pts} pts) | VIX: {vix_val:.2f}\n"
