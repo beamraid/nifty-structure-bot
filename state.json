@@ -19,7 +19,8 @@
     "preopen_heartbeat_sent": true,
     "eod_scorecard_sent": false,
     "weekly_audit_sent": false,
-    "prev_close": 25935.35
+    "prev_close": 25935.35,
+    "mtf_cached_today": true
   },
   "active_position": {
     "engine": "ENGINE_B_FIB_CAM_REVERSAL",
