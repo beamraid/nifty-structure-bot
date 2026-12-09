@@ -690,7 +690,7 @@ def run_agent() -> None:
         "order_count": 2,
         "entry_time": now_dt.strftime("%H:%M IST")
     }
-     state["daily_stats"]["trades_taken"] += 1
+    state["daily_stats"]["trades_taken"] += 1
 
     send_telegram(
         f"ENTRY [{engine_name}] {signal_dir} (15S_LIVE_GUARD)\n"
@@ -706,4 +706,4 @@ def run_agent() -> None:
 
 if __name__ == "__main__":
     run_agent()
-   
+        
