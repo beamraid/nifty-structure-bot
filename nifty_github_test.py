@@ -19,6 +19,7 @@ STATE_FILE = "state.json"
 MAX_LOTS_CAP = 10
 SLIPPAGE_PCT = 0.004
 WATCHDOG_BUFFER_PTS = 50.0
+MAX_SYNTHETIC_1H_BARS = 120
 
 
 def load_state() -> dict:
@@ -124,6 +125,38 @@ def compute_mtf_and_elliott_levels(daily_df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
         "confluence_zones": confluence_zones
     }
+def get_nse_hour_bucket(dt: datetime) -> str:
+    mins_since_open = (dt.hour * 60 + dt.minute) - (9 * 60 + 15)
+    bucket_idx = max(0, mins_since_open // 60)
+    bucket_start_mins = (9 * 60 + 15) + bucket_idx * 60
+    bh = bucket_start_mins // 60
+    bm = bucket_start_mins % 60
+    return f"{dt.strftime('%Y-%m-%d')} {bh:02d}:{bm:02d}"
+
+
+def update_synthetic_1h_bars(state: dict, spot: float, now_dt: datetime) -> pd.DataFrame:
+    bars = state.setdefault("synthetic_1h_bars", [])
+    bucket_key = get_nse_hour_bucket(now_dt)
+
+    if bars and bars[-1]["bucket"] == bucket_key:
+        bars[-1]["high"] = round(max(bars[-1]["high"], spot), 2)
+        bars[-1]["low"] = round(min(bars[-1]["low"], spot), 2)
+        bars[-1]["close"] = round(spot, 2)
+    else:
+        bars.append({
+            "bucket": bucket_key,
+            "open": round(spot, 2),
+            "high": round(spot, 2),
+            "low": round(spot, 2),
+            "close": round(spot, 2)
+        })
+        if len(bars) > MAX_SYNTHETIC_1H_BARS:
+            state["synthetic_1h_bars"] = bars[-MAX_SYNTHETIC_1H_BARS:]
+            bars = state["synthetic_1h_bars"]
+
+    return pd.DataFrame(bars)
+
+
 def compute_indicators(df: pd.DataFrame) -> dict:
     data = df.copy()
     prev_close = data["close"].shift(1)
@@ -158,6 +191,7 @@ def compute_indicators(df: pd.DataFrame) -> dict:
 
     latest = data.iloc[-1]
     return {
+        "bar_count": len(data),
         "atr14": float(latest["atr14"]) if not pd.isna(latest["atr14"]) else 30.0,
         "ema9": float(latest["ema9"]),
         "rsi14": float(latest["rsi14"]) if not pd.isna(latest["rsi14"]) else 50.0,
@@ -275,7 +309,6 @@ def format_levels_summary(mtf: dict) -> str:
         f"Monthly Pivot / S3: {m['pivot']} / {m['cam_s3']}\n"
         f"Elliott Fib-Cam Confluence: {cz_str}"
     )
-
 def run_agent() -> None:
     now_dt = now_ist()
     run_mode = os.environ.get("RUN_MODE", "run").strip().lower()
@@ -284,15 +317,16 @@ def run_agent() -> None:
     if run_mode == "ping":
         client = AngelClient()
         client.login()
-        daily_df = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
-        mtf = compute_mtf_and_elliott_levels(daily_df) if not daily_df.empty else {}
-        levels_txt = format_levels_summary(mtf) if mtf else "MTF levels pending market data."
+        live_spot = client.get_index_ltp("Nifty 50", AngelClient.NIFTY_SPOT_TOKEN)
+        live_vix = client.get_index_ltp("INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
+        mtf = state.get("mtf_levels", {})
+        levels_txt = format_levels_summary(mtf) if mtf else "MTF levels cached at pre-open."
         ping_msg = (
-            f"SYSTEM PING OK — Nifty Agent (v2.2 Watchdog-1H)\n"
+            f"SYSTEM PING OK — Nifty Agent (v2.3 Pure-ltpData-1H)\n"
             f"Time: {now_dt.strftime('%Y-%m-%d %H:%M IST')}\n"
-            f"Angel SmartAPI: Connected | Capital: Rs {state['current_capital']:,.2f}\n"
+            f"Spot: {live_spot:.2f} | VIX: {live_vix:.2f} | Capital: Rs {state['current_capital']:,.2f}\n"
             f"{levels_txt}\n"
-            f"Status: Armed for 9:02 AM IST Pre-Open Heartbeat."
+            f"Status: Zero-getCandleData intraday mode active."
         )
         send_telegram(ping_msg)
         print("Manual ping test sent to Telegram.")
@@ -328,9 +362,7 @@ def run_agent() -> None:
     client = AngelClient()
     client.login()
 
-    if not state.get("mtf_levels") or state["daily_stats"].get("prev_close") is None or (
-        cur_time >= dt_time(9, 30) and not state["daily_stats"].get("mtf_cached_today")
-    ):
+    if not state.get("mtf_levels") or state["daily_stats"].get("prev_close") is None:
         daily_df = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
         if daily_df.empty:
             send_telegram("WARNING: Angel One SmartAPI returned empty daily candle data. Run skipped safely.")
@@ -340,8 +372,7 @@ def run_agent() -> None:
         hist_daily = daily_df[daily_df["timestamp"].dt.strftime("%Y-%m-%d") < today_str]
         if not hist_daily.empty:
             state["daily_stats"]["prev_close"] = float(hist_daily["close"].iloc[-1])
-        if cur_time >= dt_time(9, 30):
-            state["daily_stats"]["mtf_cached_today"] = True
+        state["daily_stats"]["mtf_cached_today"] = True
 
     if cur_time >= dt_time(9, 1) and not state["daily_stats"].get("preopen_heartbeat_sent"):
         levels_txt = format_levels_summary(state["mtf_levels"])
@@ -349,7 +380,7 @@ def run_agent() -> None:
             f"PRE-OPEN HEARTBEAT — Day {state['day_count']}/180 ({today_str})\n"
             f"Capital: Rs {state['current_capital']:,.2f} | Tier: {state['risk_tier']}\n"
             f"{levels_txt}\n"
-            f"ltpData Watchdog armed from 9:30 AM IST."
+            f"Pure-ltpData 1H Watchdog armed from 9:30 AM IST."
         )
         state["daily_stats"]["preopen_heartbeat_sent"] = True
 
@@ -384,39 +415,22 @@ def run_agent() -> None:
         atomic_write_json(STATE_FILE, state)
         return
 
+    df_1h = update_synthetic_1h_bars(state, live_spot, now_dt)
+    ind_1h = compute_indicators(df_1h)
     pos = state.get("active_position")
     near_zone, zone_reason = is_spot_near_trigger_zone(live_spot, state["mtf_levels"])
 
     if not pos and not near_zone:
-        print(f"Watchdog Pass: Nifty Spot {live_spot:.2f} | {zone_reason}. Zero historical candle calls made.")
+        print(f"Watchdog Pass: Nifty Spot {live_spot:.2f} | {zone_reason} | 1H Bars Cached: {ind_1h['bar_count']}")
         atomic_write_json(STATE_FILE, state)
         return
 
-    print(f"Watchdog Wakeup: Nifty Spot {live_spot:.2f} | Active Pos: {bool(pos)} | {zone_reason}")
-    timeframe_used = "ONE_HOUR"
-    df_tf = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_HOUR", 14)
-    if df_tf.empty:
-        print("ONE_HOUR blocked/empty after backoff; falling back to ONE_DAY + live ltpData.")
-        df_tf = client.fetch_candles("NSE", AngelClient.NIFTY_SPOT_TOKEN, "ONE_DAY", 120)
-        timeframe_used = "ONE_DAY_FALLBACK"
+    print(f"Watchdog Active: Nifty Spot {live_spot:.2f} | Active Pos: {bool(pos)} | {zone_reason}")
 
-    if df_tf.empty:
-        send_telegram("WARNING: Angel One SmartAPI blocked both ONE_HOUR and ONE_DAY candle feeds. Run skipped safely.")
-        atomic_write_json(STATE_FILE, state)
-        return
-
-    try:
-        vix_val = client.get_index_ltp("INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
-    except Exception as e:
-        send_telegram(f"WARNING: Unable to fetch live India VIX LTP ({e}). Run skipped safely.")
-        atomic_write_json(STATE_FILE, state)
-        return
-
-    latest_bar = df_tf.iloc[-1]
+    latest_bar = df_1h.iloc[-1]
     spot_close = live_spot
-    spot_high = max(float(latest_bar["high"]), live_spot)
-    spot_low = min(float(latest_bar["low"]), live_spot)
-    ind_tf = compute_indicators(df_tf)
+    spot_high = float(latest_bar["high"])
+    spot_low = float(latest_bar["low"])
     is_expiry_day = (now_dt.weekday() == 3)
 
     if pos:
@@ -433,11 +447,11 @@ def run_agent() -> None:
             pos["direction"] == "SHORT" and spot_close >= pos["stop_spot"]
         ):
             close_active_position(state, cur_opt_ltp, spot_close, "STOP_LOSS_HIT", now_dt)
-        elif r_multiple >= 1.2 and (
-            (pos["direction"] == "LONG" and spot_close < ind_tf["ema9"]) or
-            (pos["direction"] == "SHORT" and spot_close > ind_tf["ema9"])
+        elif ind_1h["bar_count"] >= 9 and r_multiple >= 1.2 and (
+            (pos["direction"] == "LONG" and spot_close < ind_1h["ema9"]) or
+            (pos["direction"] == "SHORT" and spot_close > ind_1h["ema9"])
         ):
-            close_active_position(state, cur_opt_ltp, spot_close, "EMA9_TRAIL_EXIT", now_dt)
+            close_active_position(state, cur_opt_ltp, spot_close, "1H_EMA9_TRAIL_EXIT", now_dt)
         else:
             if pos["engine"] == "ENGINE_A_WAVE_IMPULSE" and not pos.get("pyramided") and r_multiple >= 1.0:
                 add_lots = max(1, pos["base_lots"] // 2)
@@ -457,6 +471,14 @@ def run_agent() -> None:
                         f"Stop trailed to Breakeven ({pos['stop_spot']:.2f})"
                     )
 
+        print(f"Position Checked via ltpData: Spot {spot_close:.2f} | Opt LTP {cur_opt_ltp:.2f} | R={r_multiple:+.2f}R")
+        atomic_write_json(STATE_FILE, state)
+        return
+
+    try:
+        vix_val = client.get_index_ltp("INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
+    except Exception as e:
+        send_telegram(f"WARNING: Unable to fetch live India VIX LTP ({e}). Run skipped safely.")
         atomic_write_json(STATE_FILE, state)
         return
 
@@ -483,7 +505,7 @@ def run_agent() -> None:
             return
 
     prev_close = state["daily_stats"].get("prev_close")
-    today_bars = df_tf[df_tf["timestamp"].dt.strftime("%Y-%m-%d") == today_str]
+    today_bars = df_1h[df_1h["bucket"].str.startswith(today_str)]
     if prev_close and not today_bars.empty:
         today_open = float(today_bars["open"].iloc[0])
         if abs(today_open - prev_close) / prev_close > 0.0125 and cur_time < dt_time(10, 0):
@@ -499,11 +521,11 @@ def run_agent() -> None:
     signal_dir = None
     engine_name = None
 
-    if timeframe_used == "ONE_HOUR" and vix_val >= 13.5 and ind_tf["adx14"] > 22.0 and ind_tf["overlap_ratio"] < 0.60:
-        if spot_close > w_r3 and spot_close > m_piv and ind_tf["rsi14"] > 60.0:
+    if ind_1h["bar_count"] >= 15 and vix_val >= 13.5 and ind_1h["adx14"] > 22.0 and ind_1h["overlap_ratio"] < 0.60:
+        if spot_close > w_r3 and spot_close > m_piv and ind_1h["rsi14"] > 60.0:
             signal_dir = "LONG"
             engine_name = "ENGINE_A_WAVE_IMPULSE"
-        elif spot_close < w_s3 and spot_close < m_piv and ind_tf["rsi14"] < 40.0:
+        elif spot_close < w_s3 and spot_close < m_piv and ind_1h["rsi14"] < 40.0:
             signal_dir = "SHORT"
             engine_name = "ENGINE_A_WAVE_IMPULSE"
 
@@ -536,8 +558,7 @@ def run_agent() -> None:
 
     risk_pct, risk_tier = evaluate_risk_governor(state)
     risk_budget_inr = state["current_capital"] * risk_pct
-    raw_atr_stop = ind_tf["atr14"] * 0.75 if timeframe_used == "ONE_HOUR" else ind_tf["atr14"] * 0.25
-    stop_pts = max(20.0, min(40.0, round(raw_atr_stop, 1)))
+    stop_pts = max(20.0, min(40.0, round(ind_1h["atr14"] * 0.75, 1)))
     delta_est = 0.62 if is_expiry_day else 0.52
     opt_risk_per_unit = stop_pts * delta_est
     lot_size = contract["lot_size"]
@@ -568,7 +589,7 @@ def run_agent() -> None:
     state["daily_stats"]["trades_taken"] += 1
 
     send_telegram(
-        f"ENTRY [{engine_name}] {signal_dir} ({timeframe_used})\n"
+        f"ENTRY [{engine_name}] {signal_dir} (PURE_LTP_1H)\n"
         f"Contract: {contract['symbol']} | Lots: {lots} ({total_qty} qty)\n"
         f"Fill Opt: Rs {fill_entry:.2f} | Spot: {spot_close:.2f}\n"
         f"Spot Stop: {stop_spot:.2f} (-{stop_pts} pts) | VIX: {vix_val:.2f}\n"
@@ -580,4 +601,3 @@ def run_agent() -> None:
 
 if __name__ == "__main__":
     run_agent()
-
