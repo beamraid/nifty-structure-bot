@@ -21,6 +21,7 @@ SLIPPAGE_PCT = 0.004
 WATCHDOG_BUFFER_PTS = 50.0
 MAX_SYNTHETIC_1H_BARS = 120
 R_MILESTONES = [1.0, 1.5, 2.0, 2.5, 3.0]
+TRAIL_STEPS = [(1.0, 0.0, "Breakeven"), (1.5, 0.5, "+0.5R Lock"), (2.0, 1.0, "+1.0R Lock")]
 
 
 def load_state() -> dict:
@@ -454,6 +455,9 @@ def run_agent() -> None:
         ):
             close_active_position(state, cur_opt_ltp, spot_close, "1H_EMA9_TRAIL_EXIT", now_dt)
         else:
+            prev_stop = pos["stop_spot"]
+            trail_reasons = []
+
             if pos["engine"] == "ENGINE_A_WAVE_IMPULSE" and not pos.get("pyramided") and r_multiple >= 1.0:
                 add_lots = max(1, pos["base_lots"] // 2)
                 if pos["base_lots"] + add_lots <= MAX_LOTS_CAP:
@@ -471,6 +475,27 @@ def run_agent() -> None:
                         f"Added {add_lots} lots @ Rs {fill_add:.2f} | New Avg: Rs {pos['avg_entry_price']:.2f}\n"
                         f"Stop trailed to Breakeven ({pos['stop_spot']:.2f})"
                     )
+                    prev_stop = pos["stop_spot"]
+
+            for trig_r, lock_r, label in TRAIL_STEPS:
+                if r_multiple >= trig_r:
+                    candidate_stop = round(
+                        pos["entry_spot"] + lock_r * risk_pts if pos["direction"] == "LONG"
+                        else pos["entry_spot"] - lock_r * risk_pts,
+                        2
+                    )
+                    if (pos["direction"] == "LONG" and candidate_stop > pos["stop_spot"]) or (
+                        pos["direction"] == "SHORT" and candidate_stop < pos["stop_spot"]
+                    ):
+                        pos["stop_spot"] = candidate_stop
+                        trail_reasons.append(f"{label} @ +{trig_r:.1f}R")
+
+            if pos["stop_spot"] != prev_stop:
+                send_telegram(
+                    f"TRAILING STOP UPDATED [{pos['engine']}] {pos['symbol']}\n"
+                    f"New Spot Stop: {pos['stop_spot']:.2f} (Prev: {prev_stop:.2f})\n"
+                    f"Trigger: {trail_reasons[-1]} | Live Spot: {spot_close:.2f} ({r_multiple:+.2f}R)"
+                )
 
             notified = pos.setdefault("notified_r_milestones", [])
             newly_crossed = [m for m in R_MILESTONES if r_multiple >= m and m not in notified]
@@ -480,14 +505,6 @@ def run_agent() -> None:
                 unrealized_pnl = round((cur_opt_ltp - pos["avg_entry_price"]) * pos["total_qty"], 2)
                 send_telegram(
                     f"MILESTONE +{top_m:.1f}R [{pos['engine']}] {pos['symbol']}\n"
-                    f"Spot: {spot_close:.2f} (Entry: {pos['entry_spot']:.2f}) | Live R: {r_multiple:+.2f}R\n"
-                    f"Opt LTP: Rs {cur_opt_ltp:.2f} (Avg: Rs {pos['avg_entry_price']:.2f}) | Qty: {pos['total_qty']}\n"
-                    f"Unrealized MTM: Rs {unrealized_pnl:+,.2f} | Spot Stop: {pos['stop_spot']:.2f}"
-                )
-
-        print(f"Position Checked via ltpData: Spot {spot_close:.2f} | Opt LTP {cur_opt_ltp:.2f} | R={r_multiple:+.2f}R")
-        atomic_write_json(STATE_FILE, state)
-        return
     try:
         vix_val = client.get_index_ltp("INDIA VIX", AngelClient.INDIA_VIX_TOKEN)
     except Exception as e:
