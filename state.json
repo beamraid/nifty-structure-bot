@@ -2,8 +2,8 @@
   "strategy_version": "v2.1-wave-liquidity",
   "mode": "PAPER_READ_ONLY",
   "initial_capital": 100000.0,
-  "current_capital": 100000.0,
-  "peak_capital": 100000.0,
+  "current_capital": 103219.45,
+  "peak_capital": 103219.45,
   "max_drawdown_pct": 0.0,
   "risk_tier": "BASE_5.2_PCT",
   "loss_streak": 0,
@@ -14,7 +14,7 @@
     "date": "2026-12-09",
     "day_start_capital": 100000.0,
     "trades_taken": 1,
-    "daily_pnl": 0.0,
+    "daily_pnl": 3219.45,
     "daily_loss_lock": false,
     "preopen_heartbeat_sent": true,
     "eod_scorecard_sent": false,
@@ -22,25 +22,7 @@
     "prev_close": 25935.35,
     "mtf_cached_today": true
   },
-  "active_position": {
-    "engine": "ENGINE_B_FIB_CAM_REVERSAL",
-    "direction": "LONG",
-    "symbol": "NIFTY15DEC2625900CE",
-    "token": "52814",
-    "lot_size": 65,
-    "base_lots": 3,
-    "total_qty": 195,
-    "avg_entry_price": 218.97,
-    "entry_spot": 25889.85,
-    "stop_pts": 40.0,
-    "stop_spot": 25849.85,
-    "pyramided": false,
-    "order_count": 2,
-    "entry_time": "10:47 IST",
-    "notified_r_milestones": [
-      1.0
-    ]
-  },
+  "active_position": null,
   "mtf_levels": {
     "weekly": {
       "pivot": 25844.85,
@@ -89,7 +71,23 @@
       25885.67
     ]
   },
-  "trade_history": [],
+  "trade_history": [
+    {
+      "date": "2026-12-09",
+      "engine": "ENGINE_B_FIB_CAM_REVERSAL",
+      "direction": "LONG",
+      "symbol": "NIFTY15DEC2625900CE",
+      "qty": 195,
+      "pyramided": false,
+      "entry_spot": 25889.85,
+      "exit_spot": 25910.45,
+      "avg_entry_opt": 218.97,
+      "exit_opt": 236.25,
+      "net_pnl": 3219.45,
+      "exit_reason": "EOD_315PM_SQUAREOFF",
+      "exit_time": "15:17 IST"
+    }
+  ],
   "synthetic_1h_bars": [
     {
       "bucket": "2026-12-09 11:15",
@@ -118,6 +116,13 @@
       "high": 25924.25,
       "low": 25869.8,
       "close": 25923.55
+    },
+    {
+      "bucket": "2026-12-09 15:15",
+      "open": 25910.45,
+      "high": 25910.45,
+      "low": 25910.45,
+      "close": 25910.45
     }
   ]
 }
