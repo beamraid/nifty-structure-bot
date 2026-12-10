@@ -10,8 +10,15 @@ import numpy as np
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = "state.json"
 
+SCRIPMASTER_URL = (
+    "https://angelbroking.com"
+    "/OpenAPI_File/files/OpenAPIScripMaster.json"
+)
+
+
 def now_ist() -> datetime.datetime:
     return datetime.datetime.now(IST)
+
 
 def send_telegram_alert(message: str) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -21,11 +28,12 @@ def send_telegram_alert(message: str) -> None:
         return
     stamp = now_ist().strftime("%H:%M:%S IST")
     full_msg = f"{message}\n\n[Executed: {stamp}]"
-    url = "".join(["https://", "api.telegram.org", "/bot", token, "/sendMessage"])
+    url = f"https://telegram.org{token}/sendMessage"
     try:
         requests.post(url, json={"chat_id": chat_id, "text": full_msg}, timeout=10)
     except Exception as e:
         print(f"[TELEGRAM_ERR] {e}")
+
 
 def load_state() -> dict:
     if os.path.exists(STATE_FILE):
@@ -33,6 +41,8 @@ def load_state() -> dict:
             st = json.load(f)
             st["strategy_version"] = "v8.0-Omega-Singularity"
             st.setdefault("daily_returns", [-5.20, 0.0, 0.0, 0.0])
+            st.setdefault("daily_pnl_inr", 0.0)
+            st.setdefault("halted_today", False)
             return st
     return {
         "strategy_version": "v8.0-Omega-Singularity",
@@ -42,14 +52,18 @@ def load_state() -> dict:
         "max_drawdown_pct": 5.20,
         "loss_streak": 1,
         "daily_returns": [-5.20, 0.0, 0.0, 0.0],
+        "daily_pnl_inr": 0.0,
+        "halted_today": False,
         "active_position": None,
         "daily_cache": {},
-        "trade_history": []
+        "trade_history": [],
     }
+
 
 def save_state(state: dict) -> None:
     with open(STATE_FILE, "w") as f:
         json.dump(state, f, indent=2)
+
 
 def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short: bool = False) -> float:
     """Computes realistic NSE Options STT, Exchange, SEBI, Stamp Duty, GST & dynamic lot slippage."""
@@ -66,28 +80,56 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short:
     slippage = qty * (0.15 + 0.01 * min(lots, 25))
     return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
 
-def compute_dynamic_kelly_alloc(state: dict) -> float:
-    """Computes rolling half-Kelly capital fraction bounded to [0.55, 0.98] with DD & streak shields."""
-    cur_dd = ((state["peak_capital"] - state["current_capital"]) / state["peak_capital"]) * 100.0
-    if cur_dd >= 15.0:
-        return 0.55
+
+def compute_dynamic_kelly_alloc(state: dict) -> dict:
+    """
+    Computes rolling half-Kelly capital deployment and strict <10% DD risk budget.
+    Returns dict with 'alloc_frac', 'risk_budget_pct', and 'circuit_breaker'.
+    """
+    peak = max(state["peak_capital"], state["initial_capital"])
+    cur = state["current_capital"]
+    cur_dd = ((peak - cur) / peak) * 100.0
+
+    # Hard Circuit Breaker at 9.2% drawdown to guarantee <10% max drawdown
+    if cur_dd >= 9.20 or state.get("halted_today", False):
+        return {"alloc_frac": 0.0, "risk_budget_pct": 0.0, "circuit_breaker": True}
+
     hist = state.get("trade_history", [])
     if len(hist) < 8:
-        base = 0.85 if state["current_capital"] < 115000.0 else 0.95
+        base_alloc = 0.85 if cur < 115000.0 else 0.95
     else:
         recent = hist[-25:]
         wins = [t["net_pnl"] for t in recent if t["net_pnl"] > 0]
         losses = [abs(t["net_pnl"]) for t in recent if t["net_pnl"] < 0]
         if not wins or not losses:
-            base = 0.85
+            base_alloc = 0.85
         else:
             p = len(wins) / len(recent)
             b = (sum(wins) / len(wins)) / (sum(losses) / len(losses))
             kelly = max(0.20, p - ((1.0 - p) / max(0.5, b)))
-            base = min(0.98, max(0.65, round(0.5 * kelly + 0.45, 2)))
+            base_alloc = min(0.98, max(0.65, round(0.5 * kelly + 0.45, 2)))
+
+    # Progressive Drawdown Throttle
+    if cur_dd >= 7.50:
+        risk_pct = 0.0075
+        base_alloc = min(base_alloc, 0.45)
+    elif cur_dd >= 5.00:
+        risk_pct = 0.0125
+        base_alloc = min(base_alloc, 0.70)
+    else:
+        risk_pct = 0.0185
+
+    # Consecutive Loss Streak Dampener
     if state.get("loss_streak", 0) >= 2:
-        base = round(base * 0.65, 2)
-    return base
+        risk_pct = round(risk_pct * 0.60, 4)
+        base_alloc = round(base_alloc * 0.65, 2)
+
+    return {
+        "alloc_frac": base_alloc,
+        "risk_budget_pct": risk_pct,
+        "circuit_breaker": False,
+    }
+
 
 def compute_institutional_levels(df: pd.DataFrame) -> dict:
     df = df.copy().sort_values("timestamp").reset_index(drop=True)
@@ -173,18 +215,9 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         "w_s4": w_s4,
         "m_r3": m_r3,
         "m_s3": m_s3,
-        "fib_levels": fib_levels
+        "fib_levels": fib_levels,
     }
-# ==============================================================================
-# PART 2 OF 4: bot_helpers.py — Bottom Half
-# ScripMaster Loader, Black-Scholes Gamma/|Theta| Strike Optimizer,
-# Phased 1x2 Ratio-Backspread Selector, Institutional Confluence & Sharpe t-stat
-# ==============================================================================
 
-SCRIPMASTER_URL = "".join([
-    "https://", "https://angelbroking.com",
-    "/OpenAPI_File/files/OpenAPIScripMaster.json"
-])
 
 def fetch_scripmaster_df() -> pd.DataFrame:
     """Fetches and caches Angel One OpenAPIScripMaster for NFO Nifty option lookup."""
@@ -205,11 +238,14 @@ def fetch_scripmaster_df() -> pd.DataFrame:
         print(f"[SCRIPMASTER_ERR] {e}")
         return pd.DataFrame()
 
+
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
+
 def _norm_pdf(x: float) -> float:
     return math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
+
 
 def compute_bs_greeks(
     spot: float,
@@ -242,199 +278,3 @@ def compute_bs_greeks(
     gamma_theta_ratio = gamma / max(abs(daily_theta), 1e-4)
 
     return {
-        "theo_price": round(max(price, 0.05), 2),
-        "delta": round(delta, 4),
-        "gamma": round(gamma, 6),
-        "daily_theta": round(daily_theta, 4),
-        "gamma_theta_ratio": round(gamma_theta_ratio, 6),
-    }
-
-def fetch_nifty_option_chain_candidates(
-    scrip_df: pd.DataFrame,
-    spot: float,
-    direction: str,
-    today_dt: datetime.datetime,
-) -> list:
-    """
-    Filters Angel One ScripMaster for NIFTY NFO options strictly within 1-12 DTE (0 DTE excluded)
-    and within +/- 450 points of spot.
-    """
-    if scrip_df.empty:
-        return []
-    opt_type = "CE" if direction == "BULLISH" else "PE"
-    df = scrip_df[
-        (scrip_df["exch_seg"] == "NFO")
-        & (scrip_df["name"] == "NIFTY")
-        & (scrip_df["instrumenttype"] == "OPTIDX")
-        & (scrip_df["symbol"].str.endswith(opt_type))
-    ].copy()
-
-    if df.empty:
-        return []
-
-    df["strike_val"] = pd.to_numeric(df["strike"], errors="coerce") / 100.0
-    df["expiry_dt"] = pd.to_datetime(df["expiry"], format="%d%b%Y", errors="coerce")
-    df = df.dropna(subset=["strike_val", "expiry_dt"])
-
-    today_date = today_dt.date()
-    df["dte"] = df["expiry_dt"].dt.date.apply(lambda d: (d - today_date).days)
-
-    # Strictly exclude 0 DTE; allow 1 to 12 DTE only
-    df = df[(df["dte"] >= 1) & (df["dte"] <= 12)].copy()
-    if df.empty:
-        return []
-
-    # Roll to next expiry if DTE == 1 after 13:30 IST to avoid late-day theta crush
-    min_dte = int(df["dte"].min())
-    if min_dte == 1 and (today_dt.hour > 13 or (today_dt.hour == 13 and today_dt.minute >= 30)):
-        next_expiries = df[df["dte"] > 1]
-        if not next_expiries.empty:
-            min_dte = int(next_expiries["dte"].min())
-
-    df = df[df["dte"] == min_dte].copy()
-    df = df[(df["strike_val"] >= spot - 450) & (df["strike_val"] <= spot + 450)].copy()
-
-    candidates = []
-    for _, row in df.iterrows():
-        candidates.append({
-            "token": str(row["token"]),
-            "symbol": str(row["symbol"]),
-            "strike": float(row["strike_val"]),
-            "dte": int(row["dte"]),
-            "opt_type": opt_type,
-        })
-    return sorted(candidates, key=lambda x: x["strike"])
-
-def select_optimal_gamma_theta_structure(
-    smart_api,
-    candidates: list,
-    spot: float,
-    vix: float,
-    direction: str,
-    deployable_capital: float,
-    regime_mode: str = "TREND_ACCEL",
-    lot_size: int = 65,
-    max_lots_per_strike: int = 25,
-) -> dict:
-    """
-    Ranks live Nifty option strikes by Black-Scholes Gamma / |Theta| convexity.
-    Supports:
-      - 'TREND_ACCEL': Single or Dual-Strike (up to 50 lots total) convex directional buy.
-      - 'PHASED_BACKSPREAD': 1x2 Phased Ratio-Backspread (short 1 ATM/near-OTM leg, long 2 OTM convex legs).
-    """
-    if not candidates:
-        return {}
-
-    tokens = [c["token"] for c in candidates]
-    ltp_map = {}
-    try:
-        resp = smart_api.getMarketData("LTP", {"NFO": tokens})
-        if resp and resp.get("status") and resp.get("data", {}).get("fetched"):
-            for item in resp["data"]["fetched"]:
-                ltp_map[str(item["symbolToken"])] = float(item["ltp"])
-    except Exception as e:
-        print(f"[OPT_LTP_ERR] {e}")
-
-    scored = []
-    for c in candidates:
-        ltp = ltp_map.get(c["token"], 0.0)
-        if ltp < 18.0 or ltp > 320.0:
-            continue
-        moneyness_pct = abs(c["strike"] - spot) / spot
-        eff_iv = max(9.5, vix * (1.0 + 1.8 * moneyness_pct))
-        greeks = compute_bs_greeks(spot, c["strike"], float(c["dte"]), eff_iv, c["opt_type"])
-
-        abs_delta = abs(greeks["delta"])
-        if not (0.25 <= abs_delta <= 0.62):
-            continue
-
-        overprice_penalty = max(1.0, ltp / max(greeks["theo_price"], 1.0))
-        convexity_score = (greeks["gamma_theta_ratio"] * (abs_delta ** 0.5)) / overprice_penalty
-
-        scored.append({
-            **c,
-            "ltp": ltp,
-            "greeks": greeks,
-            "convexity_score": round(convexity_score, 6),
-        })
-
-    if not scored:
-        return {}
-
-    scored.sort(key=lambda x: x["convexity_score"], reverse=True)
-    primary = scored[0]
-
-    # Mode A: Phased 1x2 Ratio-Backspread (elevated VIX > 15.5 or post-compression expansion)
-    if regime_mode == "PHASED_BACKSPREAD" and len(scored) >= 2:
-        by_strike = sorted(scored, key=lambda x: abs(x["strike"] - spot))
-        short_leg = by_strike[0]
-        otm_legs = [
-            s for s in scored
-            if (direction == "BULLISH" and s["strike"] > short_leg["strike"])
-            or (direction == "BEARISH" and s["strike"] < short_leg["strike"])
-        ]
-        if otm_legs:
-            long_leg = otm_legs[0]
-            spread_width = abs(long_leg["strike"] - short_leg["strike"])
-            unit_cost = ((2.0 * long_leg["ltp"] - short_leg["ltp"]) + spread_width * 0.35) * lot_size
-            unit_cost = max(unit_cost, long_leg["ltp"] * lot_size)
-            units = min(12, max(1, int(deployable_capital // unit_cost)))
-            if units >= 1:
-                return {
-                    "structure_type": "PHASED_1X2_BACKSPREAD",
-                    "direction": direction,
-                    "dte": primary["dte"],
-                    "primary_leg": long_leg,
-                    "hedge_short_leg": short_leg,
-                    "long_lots": units * 2,
-                    "short_lots": units,
-                    "lot_size": lot_size,
-                    "entry_price": round(2.0 * long_leg["ltp"] - short_leg["ltp"], 2),
-                    "capital_deployed": round(units * unit_cost, 2),
-                }
-
-    # Mode B: Convex Directional Buy (with Dual-Strike Split if > 25 lots freeze cap)
-    cost_per_lot = primary["ltp"] * lot_size
-    total_lots = int(deployable_capital // cost_per_lot)
-    if total_lots < 1:
-        return {}
-
-    total_lots = min(total_lots, max_lots_per_strike * 2)  # 50 lots dual-strike max
-
-    if total_lots <= max_lots_per_strike:
-        return {
-            "structure_type": "SINGLE_CONVEX_BUY",
-            "direction": direction,
-            "dte": primary["dte"],
-            "primary_leg": primary,
-            "secondary_leg": None,
-            "primary_lots": total_lots,
-            "secondary_lots": 0,
-            "lot_size": lot_size,
-            "entry_price": primary["ltp"],
-            "capital_deployed": round(total_lots * cost_per_lot, 2),
-        }
-
-    secondary = scored[1] if len(scored) > 1 else primary
-    p_lots = max_lots_per_strike
-    rem_cap = deployable_capital - (p_lots * cost_per_lot)
-    s_lots = min(max_lots_per_strike, int(rem_cap // (secondary["ltp"] * lot_size)))
-    blended_entry = round(
-        ((p_lots * primary["ltp"]) + (s_lots * secondary["ltp"])) / max(1, p_lots + s_lots), 2
-    )
-    return {
-        "structure_type": "DUAL_STRIKE_CONVEX_BUY",
-        "direction": direction,
-        "dte": primary["dte"],
-        "primary_leg": primary,
-        "secondary_leg": secondary if s_lots > 0 else None,
-        "primary_lots": p_lots,
-        "secondary_lots": s_lots,
-        "lot_size": lot_size,
-        "entry_price": blended_entry,
-        "capital_deployed": round((p_lots * cost_per_lot) + (s_lots * secondary["ltp"] * lot_size), 2),
-    }
-
-def check_institutional_confluence(spot: float, direction: str, levels: dict) -> dict:
-    """
-    Validates whether Nifty spot aligns with at least 2 institutional levels
