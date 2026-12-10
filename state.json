@@ -1,200 +1,62 @@
 {
-  "strategy_version": "v2.1-wave-liquidity",
-  "mode": "PAPER_READ_ONLY",
-  "initial_capital": 100000.0,
-  "current_capital": 93371.22,
-  "peak_capital": 103219.45,
-  "max_drawdown_pct": 9.54,
-  "risk_tier": "CAUTION_3.0_PCT",
-  "loss_streak": 2,
-  "day_count": 4,
-  "last_processed_candle_ts": "2026-12-09T11:30:00+05:30",
-  "last_loss_ts": "2026-12-10T12:09:32.275121+05:30",
-  "daily_stats": {
-    "date": "2026-12-10",
-    "day_start_capital": 103219.45,
-    "trades_taken": 2,
-    "daily_pnl": -9848.23,
-    "daily_loss_lock": true,
-    "preopen_heartbeat_sent": true,
-    "eod_scorecard_sent": false,
-    "weekly_audit_sent": false,
-    "prev_close": 25963.35,
-    "mtf_cached_today": true
+  "strategy_version": "v3.5-Institutional-DeepITM-CapPct",
+  "agent_mode": "READ_ONLY_PAPER_FORWARD_TEST_180D",
+  "forward_test_day": 4,
+  "total_forward_test_days": 180,
+  "last_updated_ist": "2026-12-10 14:42:00 IST",
+  "initial_capital": 100000.00,
+  "current_capital": 94800.00,
+  "peak_capital": 100000.00,
+  "max_drawdown_pct": 5.20,
+  "loss_streak": 1,
+  "risk_parameters": {
+    "capital_allocation_pct": 0.85,
+    "soft_circuit_breaker_pct": -5.65,
+    "hard_max_loss_pct": -6.00,
+    "spot_stop_loss_enabled": false,
+    "profit_lock_tiers_pct": {
+      "early_trigger": 3.0,
+      "early_floor": 1.2,
+      "tier1_partial_trigger": 8.0,
+      "tier1_floor": 2.5,
+      "tier2_trigger": 15.0,
+      "tier2_floor": 10.0,
+      "tier3_trigger": 25.0,
+      "tier3_floor": 18.0
+    },
+    "contract_rules": {
+      "min_delta": 0.72,
+      "itm_offset_pts":,
+      "target_dte_days":,
+      "max_spread_pct": 0.60,
+      "min_oi": 50000
+    },
+    "entry_window_ist": ["10:15", "12:30"],
+    "vix_band": [11.5, 16.5],
+    "max_trades_per_day": 1
   },
   "active_position": null,
-  "mtf_levels": {
-    "weekly": {
-      "pivot": 25854.18,
-      "tc": 25908.77,
-      "bc": 25799.6,
-      "cam_r3": 26151.7,
-      "cam_r4": 26340.04,
-      "cam_s3": 25775.0,
-      "cam_s4": 25586.66,
-      "high": 26142.05,
-      "low": 25457.15
-    },
-    "monthly": {
-      "pivot": 25650.88,
-      "tc": 25807.12,
-      "bc": 25494.65,
-      "cam_r3": 26324.09,
-      "cam_r4": 26684.84,
-      "cam_s3": 25602.6,
-      "cam_s4": 25241.86,
-      "high": 26150.55,
-      "low": 24838.75
-    },
-    "quarterly": {
-      "pivot": 24764.6,
-      "tc": 25363.97,
-      "bc": 24165.22,
-      "cam_r3": 27055.28,
-      "cam_r4": 28147.21,
-      "cam_s3": 24871.42,
-      "cam_s4": 23779.49,
-      "high": 26150.55,
-      "low": 22179.9
-    },
-    "impulse_dir": "DOWN",
-    "fib_levels": [
-      25620.79,
-      25722.03,
-      25803.85,
-      25885.67
-    ],
-    "confluence_zones": [
-      25620.79,
-      25722.03,
-      25803.85,
-      25885.67
-    ]
+  "daily_cache": {
+    "date": "",
+    "levels": {},
+    "ib_high": null,
+    "ib_low": null,
+    "breakout_seen": false,
+    "breakout_dir": null,
+    "retest_level": null,
+    "pillars": [],
+    "traded_today": false,
+    "eod_sent": false
   },
   "trade_history": [
     {
       "date": "2026-12-09",
-      "engine": "ENGINE_B_FIB_CAM_REVERSAL",
-      "direction": "LONG",
       "symbol": "NIFTY15DEC2625900CE",
-      "qty": 195,
-      "pyramided": false,
-      "entry_spot": 25889.85,
-      "exit_spot": 25910.45,
-      "avg_entry_opt": 218.97,
-      "exit_opt": 236.25,
-      "net_pnl": 3219.45,
-      "exit_reason": "EOD_315PM_SQUAREOFF",
-      "exit_time": "15:17 IST"
-    },
-    {
-      "date": "2026-12-10",
-      "engine": "ENGINE_B_FIB_CAM_REVERSAL",
       "direction": "LONG",
-      "symbol": "NIFTY15DEC2625850CE",
-      "qty": 325,
-      "pyramided": false,
-      "entry_spot": 25895.15,
-      "exit_spot": 25872.15,
-      "avg_entry_opt": 201.55,
-      "exit_opt": 194.52,
-      "net_pnl": -2477.77,
-      "exit_reason": "STOP_LOSS_HIT",
-      "exit_time": "10:25 IST"
-    },
-    {
-      "date": "2026-12-10",
-      "engine": "ENGINE_B_FIB_CAM_REVERSAL",
-      "direction": "SHORT",
-      "symbol": "NIFTY15DEC2625900PE",
-      "qty": 325,
-      "pyramided": false,
-      "entry_spot": 25858.25,
-      "exit_spot": 25882.05,
-      "avg_entry_opt": 166.11,
-      "exit_opt": 143.92,
-      "net_pnl": -7370.46,
-      "exit_reason": "STOP_LOSS_HIT",
-      "exit_time": "12:09 IST"
-    }
-  ],
-  "synthetic_1h_bars": [
-    {
-      "bucket": "2026-12-09 11:15",
-      "open": 25950.6,
-      "high": 25950.6,
-      "low": 25950.6,
-      "close": 25950.6
-    },
-    {
-      "bucket": "2026-12-09 12:15",
-      "open": 25924.1,
-      "high": 25940.15,
-      "low": 25924.1,
-      "close": 25934.4
-    },
-    {
-      "bucket": "2026-12-09 13:15",
-      "open": 25898.2,
-      "high": 25898.2,
-      "low": 25852.6,
-      "close": 25871.65
-    },
-    {
-      "bucket": "2026-12-09 14:15",
-      "open": 25869.8,
-      "high": 25924.25,
-      "low": 25869.8,
-      "close": 25923.55
-    },
-    {
-      "bucket": "2026-12-09 15:15",
-      "open": 25910.45,
-      "high": 25910.45,
-      "low": 25910.45,
-      "close": 25910.45
-    },
-    {
-      "bucket": "2026-12-10 09:15",
-      "open": 25953.0,
-      "high": 25989.2,
-      "low": 25953.0,
-      "close": 25989.2
-    },
-    {
-      "bucket": "2026-12-10 10:15",
-      "open": 25895.15,
-      "high": 25895.15,
-      "low": 25863.6,
-      "close": 25869.05
-    },
-    {
-      "bucket": "2026-12-10 11:15",
-      "open": 25858.25,
-      "high": 25882.05,
-      "low": 25858.25,
-      "close": 25882.05
-    },
-    {
-      "bucket": "2026-12-10 12:15",
-      "open": 25887.1,
-      "high": 25887.1,
-      "low": 25839.15,
-      "close": 25839.15
-    },
-    {
-      "bucket": "2026-12-10 13:15",
-      "open": 25802.15,
-      "high": 25802.15,
-      "low": 25763.6,
-      "close": 25763.6
-    },
-    {
-      "bucket": "2026-12-10 14:15",
-      "open": 25751.05,
-      "high": 25751.05,
-      "low": 25751.05,
-      "close": 25751.05
+      "entry_price": 219.74,
+      "exit_price": 194.20,
+      "net_pnl": -5200.00,
+      "reason": "RECONCILED_DAY3_STOP_LOSS"
     }
   ]
 }
