@@ -27,7 +27,7 @@ MAX_ACTIVE_LOOP_SECONDS = 840       # 14-minute 15s real-time polling loop
 def init_smart_api() -> SmartConnect:
     api_key = os.environ["ANGEL_API_KEY"]
     client_code = os.environ["ANGEL_CLIENT_CODE"]
-    password = os.environ["ANGEL_PASSWORD"]
+    password = os.getenv("ANGEL_PIN") or os.getenv("ANGEL_PASSWORD") or os.environ["ANGEL_MPIN"]
     totp_secret = os.environ["ANGEL_TOTP_SECRET"]
     smart_api = SmartConnect(api_key=api_key)
     totp = pyotp.TOTP(totp_secret).now()
