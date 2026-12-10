@@ -37,7 +37,7 @@ def init_smart_api() -> SmartConnect:
     return smart_api
 
 def fetch_scripmaster() -> pd.DataFrame:
-    url = "https://angelbroking.com"
+    url = "".join(["https://", "https://angelbroking.com", "/OpenAPI_File/files/OpenAPIScripMaster.json"])
     resp = requests.get(url, timeout=20)
     resp.raise_for_status()
     return pd.DataFrame(resp.json())
@@ -300,3 +300,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
