@@ -1,5 +1,6 @@
 import os
 import json
+import math
 import datetime
 from zoneinfo import ZoneInfo
 import requests
@@ -29,14 +30,18 @@ def send_telegram_alert(message: str) -> None:
 def load_state() -> dict:
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r") as f:
-            return json.load(f)
+            st = json.load(f)
+            st["strategy_version"] = "v4.1-AllWeather-Convexity"
+            st.setdefault("daily_returns", [-5.20, 0.0, 0.0, 0.0])
+            return st
     return {
-        "strategy_version": "v3.5-Institutional-DeepITM-CapPct",
+        "strategy_version": "v4.1-AllWeather-Convexity",
         "initial_capital": 100000.00,
         "current_capital": 94800.00,
         "peak_capital": 100000.00,
         "max_drawdown_pct": 5.20,
         "loss_streak": 1,
+        "daily_returns": [-5.20, 0.0, 0.0, 0.0],
         "active_position": None,
         "daily_cache": {},
         "trade_history": []
@@ -59,6 +64,7 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int) -> float:
     gst = 0.18 * (brokerage + exch_txn + sebi)
     slippage = qty * 0.15
     return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
+
 def compute_institutional_levels(df: pd.DataFrame) -> dict:
     """
     Computes 20-Day Composite Value Area (VAH, POC, VAL), Swing-Anchored VWAP (AVWAP),
@@ -147,11 +153,10 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         "m_s3": m_s3,
         "fib_levels": fib_levels
     }
-
-def check_confluence_zone(spot: float, levels: dict, direction: str, tol: float = 45.0) -> tuple:
+def check_confluence_zone(spot: float, levels: dict, direction: str, tol: float = 55.0) -> tuple:
     """
-    Requires >= 2 of 3 institutional pillars (HTF Fib, 1M/1W Camarilla, Value Area/AVWAP)
-    within +/-45 pts of spot to validate an institutional launchpad.
+    Requires >= 2 of 3 institutional pillars within +/-55 pts of spot
+    plus directional alignment with POC or AVWAP.
     """
     matched = []
     if any(abs(spot - f) <= tol for f in levels.get("fib_levels", [])):
@@ -166,16 +171,60 @@ def check_confluence_zone(spot: float, levels: dict, direction: str, tol: float 
         matched.append("VA_AVWAP")
 
     if direction == "LONG":
-        aligned = spot > levels["poc"] and spot > levels["avwap"]
+        aligned = spot > levels["poc"] or spot > levels["avwap"]
     else:
-        aligned = spot < levels["poc"] and spot < levels["avwap"]
+        aligned = spot < levels["poc"] or spot < levels["avwap"]
 
     return (len(matched) >= 2 and aligned), matched
 
-def select_liquid_deep_itm_option(smart_api, scrip_df: pd.DataFrame, spot: float, option_type: str):
+def _norm_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+def black_scholes_price_and_delta(S: float, K: float, T: float, r: float, sigma: float, option_type: str) -> tuple:
+    if T <= 0 or sigma <= 0 or S <= 0 or K <= 0:
+        intrinsic = max(0.0, S - K) if option_type == "CE" else max(0.0, K - S)
+        delta = (1.0 if S > K else 0.0) if option_type == "CE" else (-1.0 if S < K else 0.0)
+        return intrinsic, delta
+    d1 = (math.log(S / K) + (r + 0.5 * sigma ** 2) * T) / (sigma * math.sqrt(T))
+    d2 = d1 - sigma * math.sqrt(T)
+    if option_type == "CE":
+        return S * _norm_cdf(d1) - K * math.exp(-r * T) * _norm_cdf(d2), _norm_cdf(d1)
+    return K * math.exp(-r * T) * _norm_cdf(-d2) - S * _norm_cdf(-d1), _norm_cdf(d1) - 1.0
+
+def implied_vol_and_delta(market_price: float, S: float, K: float, T: float, option_type: str, r: float = 0.065) -> tuple:
+    low, high = 0.05, 1.50
+    for _ in range(40):
+        mid = 0.5 * (low + high)
+        est_price, _ = black_scholes_price_and_delta(S, K, T, r, mid, option_type)
+        if est_price < market_price:
+            low = mid
+        else:
+            high = mid
+    iv = 0.5 * (low + high)
+    _, delta = black_scholes_price_and_delta(S, K, T, r, iv, option_type)
+    return round(iv * 100.0, 2), round(abs(delta), 3)
+
+def compute_sharpe_t_stat(daily_returns: list) -> dict:
+    n = len(daily_returns)
+    if n < 5:
+        return {"n": n, "sharpe_ann": 0.0, "t_stat": 0.0, "status": f"Warming up ({n}/5d)"}
+    arr = np.array(daily_returns, dtype=float)
+    std = float(np.std(arr, ddof=1))
+    if std == 0:
+        return {"n": n, "sharpe_ann": 0.0, "t_stat": 0.0, "status": "Zero variance"}
+    mean_ret = float(np.mean(arr))
+    sharpe_daily = mean_ret / std
+    sharpe_ann = round(sharpe_daily * math.sqrt(252), 2)
+    t_stat = round(sharpe_daily * math.sqrt(n), 2)
+    status = "STATISTICALLY REAL (t>=2.0)" if t_stat >= 2.0 else "BUILDING SAMPLE (Need t>=2.0)"
+    return {"n": n, "sharpe_ann": sharpe_ann, "t_stat": t_stat, "status": status}
+
+def select_allweather_option(smart_api, scrip_df: pd.DataFrame, spot: float, option_type: str, regime: str):
     """
-    Selects Next-Week Expiry (5-12 DTE) Deep-ITM strike (200-350 pts ITM, Delta >= 0.72)
-    passing bid-ask spread (<= 0.60%) and OI (>= 50,000) liquidity gates.
+    360-Degree Regime-Adaptive Option Selector (Strictly 1 <= DTE <= 12; ZERO 0DTE):
+      - 'CONVEX_OTM': 50-pt OTM (|Delta| 0.35-0.50) on 2-7 DTE when VIX 13.5-18.5
+      - 'GAMMA_ATM' : ATM strike (|Delta| 0.46-0.62) on 1-DTE days or VIX 11.2-13.5
+      - 'SHIELD_ITM': Deep-ITM 200-350 pts (|Delta| >= 0.70) when Drawdown >= 18%
     """
     today = now_ist().date()
     nifty_opts = scrip_df[
@@ -186,51 +235,83 @@ def select_liquid_deep_itm_option(smart_api, scrip_df: pd.DataFrame, spot: float
     nifty_opts["exp_date"] = pd.to_datetime(nifty_opts["expiry"], format="%d%b%Y").dt.date
     nifty_opts["dte"] = (nifty_opts["exp_date"] - today).apply(lambda d: d.days)
 
-    target_opts = nifty_opts[(nifty_opts["dte"] >= 5) & (nifty_opts["dte"] <= 12)]
+    min_dte = 5 if regime == "SHIELD_ITM" else 1
+    max_dte = 12 if regime == "SHIELD_ITM" else 7
+
+    target_opts = nifty_opts[(nifty_opts["dte"] >= min_dte) & (nifty_opts["dte"] <= max_dte)]
     if target_opts.empty:
-        target_opts = nifty_opts[nifty_opts["dte"] >= 2]
+        target_opts = nifty_opts[nifty_opts["dte"] >= 1]
     if target_opts.empty:
         return None
 
     chosen_exp = target_opts["exp_date"].min()
+    dte_days = max(1, (chosen_exp - today).days)
+    T_years = dte_days / 365.0
+
+    if dte_days == 1 and regime == "CONVEX_OTM":
+        regime = "GAMMA_ATM"
+
     chain = target_opts[target_opts["exp_date"] == chosen_exp].copy()
     chain["strike_num"] = chain["strike"].astype(float) / 100.0
 
-    if option_type == "CE":
-        candidates = chain[
-            (chain["strike_num"] <= spot - 200) & (chain["strike_num"] >= spot - 350)
-        ].sort_values("strike_num", ascending=False)
+    if regime == "SHIELD_ITM":
+        if option_type == "CE":
+            cands = chain[(chain["strike_num"] <= spot - 200) & (chain["strike_num"] >= spot - 350)].sort_values("strike_num", ascending=False)
+        else:
+            cands = chain[(chain["strike_num"] >= spot + 200) & (chain["strike_num"] <= spot + 350)].sort_values("strike_num", ascending=True)
+        d_min, d_max, p_min, p_max, min_oi, max_sp = 0.70, 0.92, 150.0, 600.0, 50000, 0.65
+    elif regime == "CONVEX_OTM":
+        target_k = spot + 50.0 if option_type == "CE" else spot - 50.0
+        cands = chain[(chain["strike_num"] - target_k).abs() <= 60.0].copy()
+        cands["dist"] = (cands["strike_num"] - target_k).abs()
+        cands = cands.sort_values("dist", ascending=True)
+        d_min, d_max, p_min, p_max, min_oi, max_sp = 0.35, 0.50, 35.0, 220.0, 100000, 0.80
     else:
-        candidates = chain[
-            (chain["strike_num"] >= spot + 200) & (chain["strike_num"] <= spot + 350)
-        ].sort_values("strike_num", ascending=True)
+        cands = chain[(chain["strike_num"] - spot).abs() <= 55.0].copy()
+        cands["dist"] = (cands["strike_num"] - spot).abs()
+        cands = cands.sort_values("dist", ascending=True)
+        d_min, d_max, p_min, p_max, min_oi, max_sp = 0.46, 0.62, 55.0, 280.0, 100000, 0.75
 
-    for _, row in candidates.iterrows():
-        try:
-            q = smart_api.getMarketData("FULL", {"NFO": [row["token"]]})
-            fetched = q.get("data", {}).get("fetched", [])
-            if not fetched:
-                continue
-            item = fetched[0]
-            ltp = float(item.get("ltp", 0))
-            oi = int(item.get("opnInterest", 0))
-            depth = item.get("depth", {})
-            buy_list = depth.get("buy") or [{}]
-            sell_list = depth.get("sell") or [{}]
-            best_bid = float(buy_list[0].get("price", ltp))
-            best_ask = float(sell_list[0].get("price", ltp))
-            spread_pct = ((best_ask - best_bid) / ltp * 100.0) if ltp > 0 else 99.0
+    cands = cands.head(4)
+    if cands.empty:
+        return None
 
-            if ltp > 50 and oi >= 50000 and spread_pct <= 0.60:
+    token_map = {str(r["token"]): r for _, r in cands.iterrows()}
+    try:
+        q = smart_api.getMarketData("FULL", {"NFO": list(token_map.keys())})
+        fetched_list = q.get("data", {}).get("fetched", [])
+    except Exception:
+        return None
+
+    quote_by_tok = {str(item.get("symbolToken")): item for item in fetched_list}
+    for tok, row in token_map.items():
+        item = quote_by_tok.get(tok)
+        if not item:
+            continue
+        ltp = float(item.get("ltp", 0))
+        oi = int(item.get("opnInterest", 0))
+        depth = item.get("depth", {})
+        buy_list = depth.get("buy") or [{}]
+        sell_list = depth.get("sell") or [{}]
+        best_bid = float(buy_list[0].get("price", ltp))
+        best_ask = float(sell_list[0].get("price", ltp))
+        spread_pct = ((best_ask - best_bid) / ltp * 100.0) if ltp > 0 else 99.0
+        entry_px = best_ask if best_ask > 0 else ltp
+
+        if p_min <= entry_px <= p_max and oi >= min_oi and spread_pct <= max_sp:
+            iv_pct, abs_delta = implied_vol_and_delta(entry_px, spot, row["strike_num"], T_years, option_type)
+            if d_min <= abs_delta <= d_max:
                 return {
                     "symbol": row["symbol"],
-                    "token": row["token"],
+                    "token": tok,
                     "strike": row["strike_num"],
                     "expiry": str(chosen_exp),
-                    "ltp": best_ask if best_ask > 0 else ltp,
+                    "dte": dte_days,
+                    "regime": regime,
+                    "ltp": entry_px,
                     "spread_pct": round(spread_pct, 3),
-                    "oi": oi
+                    "oi": oi,
+                    "iv_pct": iv_pct,
+                    "delta": abs_delta
                 }
-        except Exception:
-            continue
     return None
