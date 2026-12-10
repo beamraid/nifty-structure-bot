@@ -515,3 +515,19 @@ def run_omega_loop() -> None:
                             )
                             send_telegram_alert(
                                 f"ENTRY [{structure['structure_type']}] | {sig['signal']}\n"
+                                f"Primary: {p_leg['symbol']} @ {p_leg['entry_ltp']} ({lots_info})\n"
+                                f"Regime: {sig['regime_mode']} | VIX: {vix:.2f} (Slope: {sig['vix_slope']:+.2f})\n"
+                                f"Confluence: {', '.join(sig['matched_levels'])}\n"
+                                f"Deployed: Rs {structure['capital_deployed']:,.2f} | Max Risk: Rs {risk_inr:,.2f}"
+                            )
+
+        save_state(state)
+        time.sleep(15)
+
+    save_state(state)
+
+
+if __name__ == "__main__":
+    run_omega_loop()
+
+
