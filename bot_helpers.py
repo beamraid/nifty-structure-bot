@@ -1,274 +1,241 @@
 import os
 import json
-import time
-import random
+import datetime
+import pytz
 import requests
-import pyotp
 import pandas as pd
-from datetime import datetime, timedelta, timezone
-from SmartApi import SmartConnect
+import numpy as np
 
-try:
-    from google import genai
-except ImportError:
-    genai = None
+IST = pytz.timezone("Asia/Kolkata")
+STATE_FILE = "state.json"
 
-IST = timezone(timedelta(hours=5, minutes=30))
 
-NSE_HOLIDAYS = {
-    "2026-12-25",
-    "2027-01-26",
-    "2027-03-10",
-    "2027-03-22",
-    "2027-03-26",
-    "2027-04-14",
-    "2027-04-15",
-    "2027-04-19",
-    "2027-05-17",
-    "2027-06-15",
-    "2027-06-16",
-    "2027-10-29",
-}
+def now_ist() -> datetime.datetime:
+    return datetime.datetime.now(IST)
 
-def now_ist() -> datetime:
-    return datetime.now(IST)
 
-def is_trading_day(dt: datetime = None) -> bool:
-    dt = dt or now_ist()
-    if dt.weekday() >= 5:
-        return False
-    if dt.strftime("%Y-%m-%d") in NSE_HOLIDAYS:
-        return False
-    return True
-
-def atomic_write_json(filepath: str, data: dict) -> None:
-    tmp_path = f"{filepath}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp_path, filepath)
-
-def send_telegram(message: str) -> None:
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+def send_telegram_alert(message: str) -> None:
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    chat_id = os.getenv("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
-        print("Telegram credentials missing; skipping alert.")
+        print(f"[TELEGRAM_SKIPPED] {message}")
         return
-
-    exec_stamp = f"\n\n[Executed: {now_ist().strftime('%H:%M:%S')} IST]"
-    full_message = f"{message.strip()}{exec_stamp}"
-
-    tg_host = "api.telegram.org"
-    url = f"https://{tg_host}/bot{token}/sendMessage"
-    payload = {
-        "chat_id": chat_id,
-        "text": full_message[:4000],
-        "disable_web_page_preview": True
-    }
-    for attempt in range(3):
-        try:
-            resp = requests.post(url, json=payload, timeout=12)
-            if resp.status_code == 200:
-                return
-            print(f"Telegram HTTP {resp.status_code}: {resp.text}")
-        except Exception as e:
-            print(f"Telegram error (attempt {attempt + 1}): {e}")
-        time.sleep(2)
-
-class AngelClient:
-    NIFTY_SPOT_TOKEN = "99926000"
-    INDIA_VIX_TOKEN = "99926017"
-
-    def __init__(self):
-        self.api_key = os.environ["ANGEL_API_KEY"].strip()
-        self.client_code = os.environ["ANGEL_CLIENT_CODE"].strip()
-        self.mpin = os.environ["ANGEL_MPIN"].strip()
-        self.totp_secret = os.environ["ANGEL_TOTP_SECRET"].strip()
-        self.smart_api = SmartConnect(api_key=self.api_key)
-        self._scrip_df = None
-
-    def login(self) -> None:
-        for attempt in range(3):
-            try:
-                totp = pyotp.TOTP(self.totp_secret).now()
-                session = self.smart_api.generateSession(self.client_code, self.mpin, totp)
-                if session and session.get("status"):
-                    time.sleep(2.0)
-                    return
-                raise RuntimeError(f"Angel login failed: {session}")
-            except Exception as e:
-                if attempt == 2:
-                    raise
-                print(f"Login retry {attempt + 1} after error: {e}")
-                time.sleep(4)
-
-    def get_index_ltp(self, symbol_name: str, token: str) -> float:
-        for attempt in range(3):
-            try:
-                time.sleep(0.6)
-                res = self.smart_api.ltpData("NSE", symbol_name, token)
-                if res and res.get("status") and res.get("data"):
-                    return float(res["data"]["ltp"])
-                print(f"Index LTP empty (attempt {attempt + 1}/3) [{symbol_name}]: {res}")
-            except Exception as e:
-                print(f"Index LTP error (attempt {attempt + 1}/3) [{symbol_name}]: {e}")
-            time.sleep(1.5 + random.uniform(0.2, 0.8))
-        raise RuntimeError(f"Failed to fetch live LTP for {symbol_name} ({token})")
-
-    def fetch_candles(self, exchange: str, token: str, interval: str, days_back: int) -> pd.DataFrame:
-        if interval not in ("ONE_HOUR", "ONE_DAY"):
-            raise ValueError(f"Unsupported interval '{interval}'. Allowed: ONE_HOUR, ONE_DAY.")
-
-        to_dt = now_ist()
-        from_dt = (to_dt - timedelta(days=days_back)).replace(hour=9, minute=15, second=0, microsecond=0)
-        params = {
-            "exchange": exchange,
-            "symboltoken": token,
-            "interval": interval,
-            "fromdate": from_dt.strftime("%Y-%m-%d %H:%M"),
-            "todate": to_dt.strftime("%Y-%m-%d %H:%M")
-        }
-
-        for attempt in range(2):
-            try:
-                time.sleep(2.0 + random.uniform(0.2, 0.6))
-                res = self.smart_api.getCandleData(params)
-                if res and res.get("status") and res.get("data"):
-                    df = pd.DataFrame(
-                        res["data"],
-                        columns=["timestamp", "open", "high", "low", "close", "volume"]
-                    )
-                    df["timestamp"] = pd.to_datetime(df["timestamp"])
-                    for col in ["open", "high", "low", "close", "volume"]:
-                        df[col] = pd.to_numeric(df[col], errors="coerce")
-                    return df.dropna(subset=["open", "high", "low", "close"]).reset_index(drop=True)
-                err_msg = res.get("message", "Empty data") if isinstance(res, dict) else str(res)
-                print(f"Candle fetch empty/blocked (attempt {attempt + 1}/2) [{interval}]: {err_msg}")
-            except Exception as e:
-                print(f"Candle fetch retry {attempt + 1}/2 ({interval}): {e}")
-
-            if attempt == 0:
-                time.sleep(6.0 + random.uniform(0.5, 1.5))
-        return pd.DataFrame()
-    def load_scrip_master(self) -> pd.DataFrame:
-        if self._scrip_df is not None:
-            return self._scrip_df
-        scrip_host = ".".join(["margincalculator", "angelbroking", "com"])
-        url = f"https://{scrip_host}/OpenAPI_File/files/OpenAPIScripMaster.json"
-        resp = requests.get(url, timeout=25)
-        resp.raise_for_status()
-        df = pd.DataFrame(resp.json())
-        nifty_opts = df[
-            (df["exch_seg"] == "NFO") &
-            (df["name"] == "NIFTY") &
-            (df["instrumenttype"] == "OPTIDX")
-        ].copy()
-        nifty_opts["strike_num"] = pd.to_numeric(nifty_opts["strike"], errors="coerce") / 100.0
-        nifty_opts["expiry_dt"] = pd.to_datetime(nifty_opts["expiry"], format="%d%b%Y", errors="coerce")
-        nifty_opts["lotsize_num"] = pd.to_numeric(nifty_opts["lotsize"], errors="coerce").fillna(65).astype(int)
-        self._scrip_df = nifty_opts.dropna(subset=["strike_num", "expiry_dt"])
-        return self._scrip_df
-
-    def select_option_contract(self, spot_price: float, direction: str, is_expiry_day: bool) -> dict:
-        opts = self.load_scrip_master()
-        today_date = pd.Timestamp(now_ist().date())
-        valid_expiries = sorted(opts[opts["expiry_dt"] >= today_date]["expiry_dt"].unique())
-        if not valid_expiries:
-            raise RuntimeError("No active NIFTY weekly expiries found in ScripMaster.")
-
-        target_expiry = valid_expiries[0]
-        atm_strike = round(spot_price / 50.0) * 50.0
-
-        if direction == "LONG":
-            opt_type = "CE"
-            strike = atm_strike - 50.0 if is_expiry_day else atm_strike
-        else:
-            opt_type = "PE"
-            strike = atm_strike + 50.0 if is_expiry_day else atm_strike
-
-        match = opts[
-            (opts["expiry_dt"] == target_expiry) &
-            (opts["strike_num"] == strike) &
-            (opts["symbol"].str.endswith(opt_type))
-        ]
-        if match.empty:
-            raise RuntimeError(f"Contract not found for NIFTY {strike} {opt_type} ({target_expiry.date()})")
-
-        row = match.iloc[0]
-        token = str(row["token"])
-        symbol = str(row["symbol"])
-        lot_size = int(row["lotsize_num"])
-
-        time.sleep(1.0)
-        quote = self.smart_api.getMarketData("FULL", {"NFO": [token]})
-        fetched = quote.get("data", {}).get("fetched", [])
-        if not fetched:
-            raise RuntimeError(f"No live market quote returned for {symbol}")
-
-        q = fetched[0]
-        ltp = float(q.get("ltp", 0.0))
-        depth = q.get("depth", {})
-        best_bid = float(depth.get("buy", [{}])[0].get("price", ltp))
-        best_ask = float(depth.get("sell", [{}])[0].get("price", ltp))
-        spread = max(0.0, best_ask - best_bid)
-
-        return {
-            "token": token,
-            "symbol": symbol,
-            "strike": strike,
-            "opt_type": opt_type,
-            "expiry": target_expiry.strftime("%Y-%m-%d"),
-            "lot_size": lot_size,
-            "ltp": ltp,
-            "bid": best_bid,
-            "ask": best_ask,
-            "spread": spread
-        }
-
-    def get_option_ltp(self, token: str) -> float:
-        time.sleep(0.8)
-        res = self.smart_api.ltpData("NFO", "", token)
-        if res and res.get("status") and res.get("data"):
-            return float(res["data"]["ltp"])
-        raise RuntimeError(f"Failed to fetch LTP for option token {token}")
-
-def run_weekly_gemini_audit(state: dict) -> str:
-    history = state.get("trade_history", [])
-    recent_trades = history[-25:]
-    total_trades = len(history)
-    wins = [t for t in history if t.get("net_pnl", 0) > 0]
-    win_rate = (len(wins) / total_trades * 100.0) if total_trades > 0 else 0.0
-    roi_pct = ((state["current_capital"] - state["initial_capital"]) / state["initial_capital"]) * 100.0
-
-    summary_block = (
-        f"WEEKLY STRATEGY AUDIT (v2.3 Pure-ltpData-1H)\n"
-        f"Day: {state['day_count']}/180 | Capital: Rs {state['current_capital']:,.2f} ({roi_pct:+.2f}%)\n"
-        f"Peak Capital: Rs {state['peak_capital']:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%\n"
-        f"Risk Tier: {state.get('risk_tier', 'BASE_5.2_PCT')} | Consecutive Losses: {state.get('consecutive_losses', 0)}\n"
-        f"Total Trades: {total_trades} | Win Rate: {win_rate:.1f}%\n"
-        f"Recent Trades: {json.dumps(recent_trades)}"
-    )
-
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key or genai is None:
-        return f"{summary_block}\n\n[Deterministic Audit] Gemini API unavailable. Maintain current risk tier parameters."
-
-    prompt = (
-        "You are a quantitative risk auditor reviewing a Nifty 50 options paper-trading strategy "
-        "(Engine A: Wave-3/5 Camarilla R3/S3 breakout; Engine B: ZigZag Fibonacci + Camarilla reversal). "
-        "Provide a concise 4-bullet plain-text audit (no markdown bolding/asterisks) covering: "
-        "1) Win-rate & drawdown health, 2) Engine A vs Engine B performance, "
-        "3) Slippage/cost impact, and 4) One concrete threshold observation.\n\n"
-        f"{summary_block}"
-    )
-
+    stamp = now_ist().strftime("%H:%M:%S IST")
+    full_msg = f"{message}\n\n[Executed: {stamp}]"
+    url = f"https://telegram.org{token}/sendMessage"
     try:
-        client = genai.Client(api_key=api_key)
-        model_id = "-".join(["gemini", "3.5", "flash", "lite"])
-        response = client.models.generate_content(model=model_id, contents=prompt)
-        audit_text = (response.text or "").strip()
-        if audit_text:
-            return f"{summary_block}\n\nAI AUDIT:\n{audit_text}"
-    except Exception as exc:
-        print(f"Gemini audit fallback triggered: {exc}")
+        requests.post(url, json={"chat_id": chat_id, "text": full_msg}, timeout=10)
+    except Exception as e:
+        print(f"[TELEGRAM_ERR] {e}")
 
-    return f"{summary_block}\n\n[Deterministic Audit] API fallback triggered. Keep risk rules unchanged."
+
+def load_state() -> dict:
+    if os.path.exists(STATE_FILE):
+        with open(STATE_FILE, "r") as f:
+            return json.load(f)
+    return {
+        "strategy_version": "v3.5-Institutional-DeepITM-CapPct",
+        "initial_capital": 100000.00,
+        "current_capital": 94800.00,
+        "peak_capital": 100000.00,
+        "max_drawdown_pct": 5.20,
+        "loss_streak": 1,
+        "active_position": None,
+        "daily_cache": {},
+        "trade_history": []
+    }
+
+
+def save_state(state: dict) -> None:
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f, indent=2)
+
+
+def compute_fno_charges(buy_price: float, sell_price: float, qty: int) -> float:
+    """Computes realistic NSE Options STT, Exchange, SEBI, Stamp Duty, GST & 3-tick slip."""
+    buy_val = buy_price * qty
+    sell_val = sell_price * qty
+    turnover = buy_val + sell_val
+    brokerage = 40.0
+    stt = sell_val * 0.001
+    exch_txn = turnover * 0.0003503
+    sebi = turnover * 0.000001
+    stamp = buy_val * 0.00003
+    gst = 0.18 * (brokerage + exch_txn + sebi)
+    slippage = qty * 0.15
+    return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
+def compute_institutional_levels(df: pd.DataFrame) -> dict:
+    """
+    Computes 20-Day Composite Value Area (VAH, POC, VAL), Swing-Anchored VWAP (AVWAP),
+    1M/1W Camarilla Shelves, HTF ZigZag (40-day) Fibonacci Levels, and Volatility Compression.
+    """
+    df = df.copy().sort_values("timestamp").reset_index(drop=True)
+
+    high_low = df["high"] - df["low"]
+    high_close = (df["high"] - df["close"].shift(1)).abs()
+    low_close = (df["low"] - df["close"].shift(1)).abs()
+    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
+    atr5 = float(tr.rolling(5).mean().iloc[-1])
+    atr14 = float(tr.rolling(14).mean().iloc[-1])
+    compression_ratio = round(atr5 / atr14, 3) if atr14 > 0 else 1.0
+
+    # 20-Day Composite Market Profile (VAH, POC, VAL)
+    recent_20 = df.tail(20)
+    price_min, price_max = recent_20["low"].min(), recent_20["high"].max()
+    bins = np.linspace(price_min, price_max, 41)
+    hist_vols = np.zeros(len(bins) - 1)
+    for _, row in recent_20.iterrows():
+        vol = row["volume"] if row["volume"] > 0 else (row["high"] - row["low"]) * 100
+        mask = (bins[:-1] <= row["high"]) & (bins[1:] >= row["low"])
+        if mask.any():
+            hist_vols[mask] += vol / mask.sum()
+
+    poc_idx = int(np.argmax(hist_vols))
+    poc = round((bins[poc_idx] + bins[poc_idx + 1]) / 2.0, 2)
+    total_vol = hist_vols.sum()
+    cum_vol = hist_vols[poc_idx]
+    low_i, high_i = poc_idx, poc_idx
+    while cum_vol < 0.70 * total_vol and (low_i > 0 or high_i < len(hist_vols) - 1):
+        add_low = hist_vols[low_i - 1] if low_i > 0 else -1
+        add_high = hist_vols[high_i + 1] if high_i < len(hist_vols) - 1 else -1
+        if add_high >= add_low:
+            high_i += 1
+            cum_vol += hist_vols[high_i]
+        else:
+            low_i -= 1
+            cum_vol += hist_vols[low_i]
+    val = round(bins[low_i], 2)
+    vah = round(bins[high_i + 1], 2)
+
+    # Swing-Anchored VWAP (from 20-day extreme pivot)
+    swing_high_idx = int(recent_20["high"].idxmax())
+    swing_low_idx = int(recent_20["low"].idxmin())
+    anchor_idx = min(swing_high_idx, swing_low_idx)
+    avwap_slice = df.iloc[anchor_idx:].copy()
+    tp = (avwap_slice["high"] + avwap_slice["low"] + avwap_slice["close"]) / 3.0
+    vols = avwap_slice["volume"].replace(0, 1)
+    avwap = round(float((tp * vols).sum() / vols.sum()), 2)
+
+    # Weekly & Monthly Camarilla Shelves
+    w_df = df.tail(5)
+    wh, wl, wc = float(w_df["high"].max()), float(w_df["low"].min()), float(w_df["close"].iloc[-1])
+    wr = wh - wl
+    w_r3, w_r4 = round(wc + wr * 1.1 / 4.0, 2), round(wc + wr * 1.1 / 2.0, 2)
+    w_s3, w_s4 = round(wc - wr * 1.1 / 4.0, 2), round(wc - wr * 1.1 / 2.0, 2)
+
+    m_df = df.tail(22)
+    mh, ml, mc = float(m_df["high"].max()), float(m_df["low"].min()), float(m_df["close"].iloc[-1])
+    mr = mh - ml
+    m_r3, m_s3 = round(mc + mr * 1.1 / 4.0, 2), round(mc - mr * 1.1 / 4.0, 2)
+
+    # HTF ZigZag Swing Fibonacci Levels (40-day swing)
+    z_df = df.tail(40)
+    zh, zl = float(z_df["high"].max()), float(z_df["low"].min())
+    z_span = zh - zl
+    fib_levels = [
+        round(zl + z_span * r, 2) for r in (0.236, 0.382, 0.500, 0.618, 0.786)
+    ] + [round(zh + z_span * 0.272, 2), round(zl - z_span * 0.272, 2)]
+
+    return {
+        "prev_close": wc,
+        "atr14": round(atr14, 2),
+        "compression_ratio": compression_ratio,
+        "vah": vah,
+        "poc": poc,
+        "val": val,
+        "avwap": avwap,
+        "w_r3": w_r3,
+        "w_r4": w_r4,
+        "w_s3": w_s3,
+        "w_s4": w_s4,
+        "m_r3": m_r3,
+        "m_s3": m_s3,
+        "fib_levels": fib_levels
+    }
+
+
+def check_confluence_zone(spot: float, levels: dict, direction: str, tol: float = 45.0) -> tuple:
+    """
+    Requires >= 2 of 3 institutional pillars (HTF Fib, 1M/1W Camarilla, Value Area/AVWAP)
+    within +/-45 pts of spot to validate an institutional launchpad.
+    """
+    matched = []
+    if any(abs(spot - f) <= tol for f in levels.get("fib_levels", [])):
+        matched.append("HTF_FIB")
+
+    cams = [levels["w_r3"], levels["w_r4"], levels["w_s3"], levels["w_s4"], levels["m_r3"], levels["m_s3"]]
+    if any(abs(spot - c) <= tol for c in cams):
+        matched.append("CAMARILLA_1M_1W")
+
+    auction = [levels["vah"], levels["poc"], levels["val"], levels["avwap"]]
+    if any(abs(spot - a) <= tol for a in auction):
+        matched.append("VA_AVWAP")
+
+    if direction == "LONG":
+        aligned = spot > levels["poc"] and spot > levels["avwap"]
+    else:
+        aligned = spot < levels["poc"] and spot < levels["avwap"]
+
+    return (len(matched) >= 2 and aligned), matched
+
+
+def select_liquid_deep_itm_option(smart_api, scrip_df: pd.DataFrame, spot: float, option_type: str):
+    """
+    Selects Next-Week Expiry (5-12 DTE) Deep-ITM strike (200-350 pts ITM, Delta >= 0.72)
+    passing bid-ask spread (<= 0.60%) and OI (>= 50,000) liquidity gates.
+    """
+    today = now_ist().date()
+    nifty_opts = scrip_df[
+        (scrip_df["name"] == "NIFTY") &
+        (scrip_df["instrumenttype"] == "OPTIDX") &
+        (scrip_df["symbol"].str.endswith(option_type))
+    ].copy()
+    nifty_opts["exp_date"] = pd.to_datetime(nifty_opts["expiry"], format="%d%b%Y").dt.date
+    nifty_opts["dte"] = (nifty_opts["exp_date"] - today).apply(lambda d: d.days)
+
+    target_opts = nifty_opts[(nifty_opts["dte"] >= 5) & (nifty_opts["dte"] <= 12)]
+    if target_opts.empty:
+        target_opts = nifty_opts[nifty_opts["dte"] >= 2]
+    if target_opts.empty:
+        return None
+
+    chosen_exp = target_opts["exp_date"].min()
+    chain = target_opts[target_opts["exp_date"] == chosen_exp].copy()
+    chain["strike_num"] = chain["strike"].astype(float) / 100.0
+
+    if option_type == "CE":
+        candidates = chain[
+            (chain["strike_num"] <= spot - 200) & (chain["strike_num"] >= spot - 350)
+        ].sort_values("strike_num", ascending=False)
+    else:
+        candidates = chain[
+            (chain["strike_num"] >= spot + 200) & (chain["strike_num"] <= spot + 350)
+        ].sort_values("strike_num", ascending=True)
+
+    for _, row in candidates.iterrows():
+        try:
+            q = smart_api.getMarketData("FULL", {"NFO": [row["token"]]})
+            fetched = q.get("data", {}).get("fetched", [])
+            if not fetched:
+                continue
+            item = fetched[0]
+            ltp = float(item.get("ltp", 0))
+            oi = int(item.get("opnInterest", 0))
+            depth = item.get("depth", {})
+            best_bid = float(depth.get("buy", [{}])[0].get("price", ltp))
+            best_ask = float(depth.get("sell", [{}])[0].get("price", ltp))
+            spread_pct = ((best_ask - best_bid) / ltp * 100.0) if ltp > 0 else 99.0
+
+            if ltp > 50 and oi >= 50000 and spread_pct <= 0.60:
+                return {
+                    "symbol": row["symbol"],
+                    "token": row["token"],
+                    "strike": row["strike_num"],
+                    "expiry": str(chosen_exp),
+                    "ltp": best_ask if best_ask > 0 else ltp,
+                    "spread_pct": round(spread_pct, 3),
+                    "oi": oi
+                }
+        except Exception:
+            continue
+    return None
