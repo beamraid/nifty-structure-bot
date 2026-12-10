@@ -20,7 +20,7 @@ def send_telegram_alert(message: str) -> None:
         return
     stamp = now_ist().strftime("%H:%M:%S IST")
     full_msg = f"{message}\n\n[Executed: {stamp}]"
-    url = "https://telegram.org" + token + "/sendMessage"
+    url = "".join(["https://", "api.telegram.org", "/bot", token, "/sendMessage"])
     try:
         requests.post(url, json={"chat_id": chat_id, "text": full_msg}, timeout=10)
     except Exception as e:
@@ -234,4 +234,3 @@ def select_liquid_deep_itm_option(smart_api, scrip_df: pd.DataFrame, spot: float
         except Exception:
             continue
     return None
-
