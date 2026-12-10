@@ -31,11 +31,11 @@ def load_state() -> dict:
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r") as f:
             st = json.load(f)
-            st["strategy_version"] = "v4.1-AllWeather-Convexity"
+            st["strategy_version"] = "v4.3-Apex-AllWeather"
             st.setdefault("daily_returns", [-5.20, 0.0, 0.0, 0.0])
             return st
     return {
-        "strategy_version": "v4.1-AllWeather-Convexity",
+        "strategy_version": "v4.3-Apex-AllWeather",
         "initial_capital": 100000.00,
         "current_capital": 94800.00,
         "peak_capital": 100000.00,
@@ -52,7 +52,7 @@ def save_state(state: dict) -> None:
         json.dump(state, f, indent=2)
 
 def compute_fno_charges(buy_price: float, sell_price: float, qty: int) -> float:
-    """Computes realistic NSE Options STT, Exchange, SEBI, Stamp Duty, GST & 3-tick slip."""
+    """Computes realistic NSE Options STT, Exchange, SEBI, Stamp Duty, GST & dynamic lot slippage."""
     buy_val = buy_price * qty
     sell_val = sell_price * qty
     turnover = buy_val + sell_val
@@ -62,16 +62,12 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int) -> float:
     sebi = turnover * 0.000001
     stamp = buy_val * 0.00003
     gst = 0.18 * (brokerage + exch_txn + sebi)
-    slippage = qty * 0.15
+    lots = max(1, qty // 65)
+    slippage = qty * (0.15 + 0.01 * min(lots, 25))
     return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
 
 def compute_institutional_levels(df: pd.DataFrame) -> dict:
-    """
-    Computes 20-Day Composite Value Area (VAH, POC, VAL), Swing-Anchored VWAP (AVWAP),
-    1M/1W Camarilla Shelves, HTF ZigZag (40-day) Fibonacci Levels, and Volatility Compression.
-    """
     df = df.copy().sort_values("timestamp").reset_index(drop=True)
-
     high_low = df["high"] - df["low"]
     high_close = (df["high"] - df["close"].shift(1)).abs()
     low_close = (df["low"] - df["close"].shift(1)).abs()
@@ -80,7 +76,6 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
     atr14 = float(tr.rolling(14).mean().iloc[-1])
     compression_ratio = round(atr5 / atr14, 3) if atr14 > 0 else 1.0
 
-    # 20-Day Composite Market Profile (VAH, POC, VAL)
     recent_20 = df.tail(20)
     price_min, price_max = recent_20["low"].min(), recent_20["high"].max()
     bins = np.linspace(price_min, price_max, 41)
@@ -108,7 +103,6 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
     val = round(bins[low_i], 2)
     vah = round(bins[high_i + 1], 2)
 
-    # Swing-Anchored VWAP (from 20-day extreme pivot)
     swing_high_idx = int(recent_20["high"].idxmax())
     swing_low_idx = int(recent_20["low"].idxmin())
     anchor_idx = min(swing_high_idx, swing_low_idx)
@@ -117,7 +111,6 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
     vols = avwap_slice["volume"].replace(0, 1)
     avwap = round(float((tp * vols).sum() / vols.sum()), 2)
 
-    # Weekly & Monthly Camarilla Shelves
     w_df = df.tail(5)
     wh, wl, wc = float(w_df["high"].max()), float(w_df["low"].min()), float(w_df["close"].iloc[-1])
     wr = wh - wl
@@ -129,7 +122,6 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
     mr = mh - ml
     m_r3, m_s3 = round(mc + mr * 1.1 / 4.0, 2), round(mc - mr * 1.1 / 4.0, 2)
 
-    # HTF ZigZag Swing Fibonacci Levels (40-day swing)
     z_df = df.tail(40)
     zh, zl = float(z_df["high"].max()), float(z_df["low"].min())
     z_span = zh - zl
@@ -154,18 +146,12 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels
     }
 def check_confluence_zone(spot: float, levels: dict, direction: str, tol: float = 55.0) -> tuple:
-    """
-    Requires >= 2 of 3 institutional pillars within +/-55 pts of spot
-    plus directional alignment with POC or AVWAP.
-    """
     matched = []
     if any(abs(spot - f) <= tol for f in levels.get("fib_levels", [])):
         matched.append("HTF_FIB")
-
     cams = [levels["w_r3"], levels["w_r4"], levels["w_s3"], levels["w_s4"], levels["m_r3"], levels["m_s3"]]
     if any(abs(spot - c) <= tol for c in cams):
         matched.append("CAMARILLA_1M_1W")
-
     auction = [levels["vah"], levels["poc"], levels["val"], levels["avwap"]]
     if any(abs(spot - a) <= tol for a in auction):
         matched.append("VA_AVWAP")
@@ -174,7 +160,6 @@ def check_confluence_zone(spot: float, levels: dict, direction: str, tol: float 
         aligned = spot > levels["poc"] or spot > levels["avwap"]
     else:
         aligned = spot < levels["poc"] or spot < levels["avwap"]
-
     return (len(matched) >= 2 and aligned), matched
 
 def _norm_cdf(x: float) -> float:
@@ -219,12 +204,14 @@ def compute_sharpe_t_stat(daily_returns: list) -> dict:
     status = "STATISTICALLY REAL (t>=2.0)" if t_stat >= 2.0 else "BUILDING SAMPLE (Need t>=2.0)"
     return {"n": n, "sharpe_ann": sharpe_ann, "t_stat": t_stat, "status": status}
 
-def select_allweather_option(smart_api, scrip_df: pd.DataFrame, spot: float, option_type: str, regime: str):
+def select_apex_options(smart_api, scrip_df: pd.DataFrame, spot: float, option_type: str, regime: str) -> list:
     """
-    360-Degree Regime-Adaptive Option Selector (Strictly 1 <= DTE <= 12; ZERO 0DTE):
-      - 'CONVEX_OTM': 50-pt OTM (|Delta| 0.35-0.50) on 2-7 DTE when VIX 13.5-18.5
-      - 'GAMMA_ATM' : ATM strike (|Delta| 0.46-0.62) on 1-DTE days or VIX 11.2-13.5
-      - 'SHIELD_ITM': Deep-ITM 200-350 pts (|Delta| >= 0.70) when Drawdown >= 18%
+    4-Regime Apex Option Selector (Strictly 1 <= DTE <= 12; ZERO 0DTE):
+      - 'CONVEX_OTM' : 50-pt OTM (|Delta| 0.35-0.50) on 2-7 DTE when VIX 13.5-18.5
+      - 'GAMMA_ATM'  : ATM strike (|Delta| 0.46-0.62) on 1-DTE or VIX 11.2-13.5
+      - 'LOW_VOL_ITM': Deep-ITM 200-350 pts (|Delta| >= 0.70) when VIX 9.2-11.2
+      - 'SHIELD_ITM' : Deep-ITM 200-350 pts (|Delta| >= 0.70) when Drawdown >= 18%
+    Returns up to 2 qualified contracts to support dual-strike freeze-limit splitting (>25 lots).
     """
     today = now_ist().date()
     nifty_opts = scrip_df[
@@ -235,14 +222,15 @@ def select_allweather_option(smart_api, scrip_df: pd.DataFrame, spot: float, opt
     nifty_opts["exp_date"] = pd.to_datetime(nifty_opts["expiry"], format="%d%b%Y").dt.date
     nifty_opts["dte"] = (nifty_opts["exp_date"] - today).apply(lambda d: d.days)
 
-    min_dte = 5 if regime == "SHIELD_ITM" else 1
-    max_dte = 12 if regime == "SHIELD_ITM" else 7
+    is_itm_regime = regime in ("SHIELD_ITM", "LOW_VOL_ITM")
+    min_dte = 5 if is_itm_regime else 1
+    max_dte = 12 if is_itm_regime else 7
 
     target_opts = nifty_opts[(nifty_opts["dte"] >= min_dte) & (nifty_opts["dte"] <= max_dte)]
     if target_opts.empty:
         target_opts = nifty_opts[nifty_opts["dte"] >= 1]
     if target_opts.empty:
-        return None
+        return []
 
     chosen_exp = target_opts["exp_date"].min()
     dte_days = max(1, (chosen_exp - today).days)
@@ -254,12 +242,12 @@ def select_allweather_option(smart_api, scrip_df: pd.DataFrame, spot: float, opt
     chain = target_opts[target_opts["exp_date"] == chosen_exp].copy()
     chain["strike_num"] = chain["strike"].astype(float) / 100.0
 
-    if regime == "SHIELD_ITM":
+    if is_itm_regime:
         if option_type == "CE":
             cands = chain[(chain["strike_num"] <= spot - 200) & (chain["strike_num"] >= spot - 350)].sort_values("strike_num", ascending=False)
         else:
             cands = chain[(chain["strike_num"] >= spot + 200) & (chain["strike_num"] <= spot + 350)].sort_values("strike_num", ascending=True)
-        d_min, d_max, p_min, p_max, min_oi, max_sp = 0.70, 0.92, 150.0, 600.0, 50000, 0.65
+        d_min, d_max, p_min, p_max, min_oi, max_sp = 0.70, 0.92, 140.0, 600.0, 50000, 0.65
     elif regime == "CONVEX_OTM":
         target_k = spot + 50.0 if option_type == "CE" else spot - 50.0
         cands = chain[(chain["strike_num"] - target_k).abs() <= 60.0].copy()
@@ -274,16 +262,17 @@ def select_allweather_option(smart_api, scrip_df: pd.DataFrame, spot: float, opt
 
     cands = cands.head(4)
     if cands.empty:
-        return None
+        return []
 
     token_map = {str(r["token"]): r for _, r in cands.iterrows()}
     try:
         q = smart_api.getMarketData("FULL", {"NFO": list(token_map.keys())})
         fetched_list = q.get("data", {}).get("fetched", [])
     except Exception:
-        return None
+        return []
 
     quote_by_tok = {str(item.get("symbolToken")): item for item in fetched_list}
+    qualified = []
     for tok, row in token_map.items():
         item = quote_by_tok.get(tok)
         if not item:
@@ -301,7 +290,7 @@ def select_allweather_option(smart_api, scrip_df: pd.DataFrame, spot: float, opt
         if p_min <= entry_px <= p_max and oi >= min_oi and spread_pct <= max_sp:
             iv_pct, abs_delta = implied_vol_and_delta(entry_px, spot, row["strike_num"], T_years, option_type)
             if d_min <= abs_delta <= d_max:
-                return {
+                qualified.append({
                     "symbol": row["symbol"],
                     "token": tok,
                     "strike": row["strike_num"],
@@ -313,5 +302,7 @@ def select_allweather_option(smart_api, scrip_df: pd.DataFrame, spot: float, opt
                     "oi": oi,
                     "iv_pct": iv_pct,
                     "delta": abs_delta
-                }
-    return None
+                })
+                if len(qualified) == 2:
+                    break
+    return qualified
