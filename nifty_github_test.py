@@ -37,7 +37,8 @@ def init_smart_api() -> SmartConnect:
     return smart_api
 
 def fetch_scripmaster() -> pd.DataFrame:
-    url = "".join(["https://", "https://angelbroking.com", "/OpenAPI_File/files/OpenAPIScripMaster.json"])
+    url = "".join(["https://", "margincalculator.", "angelbroking.com", "/OpenAPI_File/files/OpenAPIScripMaster.json"])
+
     resp = requests.get(url, timeout=20)
     resp.raise_for_status()
     return pd.DataFrame(resp.json())
