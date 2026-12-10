@@ -114,6 +114,7 @@ def prepare_daily_context(smart: SmartConnect, state: dict, today_str: str) -> d
             "bnf_ib_low": None,
             "vix_history": list(),
             "trades_today": 0,
+            "preopen_done": False,
             "eod_done": False,
             "cas_done": False,
         }
@@ -299,6 +300,7 @@ def close_active_position(state: dict, mtm: dict, reason: str, now_dt: datetime.
         f"Peak Run-up: {pos.get('peak_ret_pct', 0.0):+.2f}% | Pyramid Stage: {pos.get('pyramid_stage', 0)}\n"
         f"Capital: Rs {state['current_capital']:,.2f} (Max DD: {state['max_drawdown_pct']:.2f}%)"
     )
+
 def manage_active_position(smart: SmartConnect, state: dict, now_dt: datetime.datetime) -> None:
     pos = state.get("active_position")
     if not pos:
@@ -457,7 +459,20 @@ def run_omega_loop() -> None:
             emit_sebi_cas_scorecard(state, loop_now)
             break
 
+        if (9 * 60) <= m_now < (9 * 60 + 15) and not cache.get("preopen_done"):
+            lv = cache.get("levels", {})
+            send_telegram_alert(
+                f"PRE-OPEN HEARTBEAT (Day {state.get('forward_test_day', 1)}/180)\n"
+                f"Capital: Rs {state['current_capital']:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%\n"
+                f"VAH: {lv.get('vah')} | POC: {lv.get('poc')} | VAL: {lv.get('val')} | AVWAP: {lv.get('avwap')}\n"
+                f"ATR14: {lv.get('atr14')} | CompRatio: {lv.get('compression_ratio')}"
+            )
+            cache["preopen_done"] = True
+            state["daily_cache"] = cache
+            save_state(state)
+
         if (9 * 60 + 15) <= m_now <= (15 * 60 + 30):
+
             idx = fetch_live_index_ltps(smart)
             nifty_spot = idx["nifty"]
             bnf_spot = idx["banknifty"]
@@ -521,7 +536,6 @@ def run_omega_loop() -> None:
                                 f"Deployed: Rs {structure['capital_deployed']:,.2f} | Max Risk: Rs {risk_inr:,.2f}"
                             )
 
-        save_state(state)
         time.sleep(15)
 
     save_state(state)
@@ -529,5 +543,3 @@ def run_omega_loop() -> None:
 
 if __name__ == "__main__":
     run_omega_loop()
-
-
