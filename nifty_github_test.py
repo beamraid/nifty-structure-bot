@@ -112,7 +112,7 @@ def prepare_daily_context(smart: SmartConnect, state: dict, today_str: str) -> d
             "nifty_ib_low": None,
             "bnf_ib_high": None,
             "bnf_ib_low": None,
-            "vix_history": [],
+            "vix_history": list(),
             "trades_today": 0,
             "eod_done": False,
             "cas_done": False,
@@ -168,7 +168,7 @@ def evaluate_omega_entry_signal(
     if not direction:
         return {"signal": None, "reason": "No Nifty+BNF IB sync breakout"}
 
-    vix_hist = cache.get("vix_history", [])
+    vix_hist = cache.get("vix_history", list())
     vix_slope = 0.0
     if len(vix_hist) >= 4:
         vix_slope = round(vix - float(vix_hist[-4]), 3)
@@ -191,7 +191,7 @@ def evaluate_omega_entry_signal(
         "regime_mode": regime_mode,
         "vix_slope": vix_slope,
         "comp_ratio": comp_ratio,
-        "matched_levels": confluence.get("matched_levels", []),
+        "matched_levels": confluence.get("matched_levels", list()),
     }
 
 
@@ -288,7 +288,7 @@ def close_active_position(state: dict, mtm: dict, reason: str, now_dt: datetime.
         "peak_ret_pct": pos.get("peak_ret_pct", 0.0),
         "pyramid_stage": pos.get("pyramid_stage", 0),
     }
-    state.setdefault("trade_history", []).append(record)
+    state.setdefault("trade_history", list()).append(record)
     state["active_position"] = None
     save_state(state)
 
@@ -388,7 +388,7 @@ def emit_sebi_cas_scorecard(state: dict, now_dt: datetime.datetime) -> None:
     prev_cap = max(curr_cap - daily_pnl, 1.0)
     day_ret_pct = round((daily_pnl / prev_cap) * 100.0, 2)
 
-    state.setdefault("daily_returns", []).append(day_ret_pct)
+    state.setdefault("daily_returns", list()).append(day_ret_pct)
     total_ret_pct = round(((curr_cap - init_cap) / init_cap) * 100.0, 2)
     stats = compute_sharpe_tstat(state["daily_returns"])
 
@@ -398,7 +398,7 @@ def emit_sebi_cas_scorecard(state: dict, now_dt: datetime.datetime) -> None:
         f"Day PnL: Rs {daily_pnl:+,.2f} ({day_ret_pct:+.2f}%)\n"
         f"Capital: Rs {curr_cap:,.2f} ({total_ret_pct:+.2f}%)\n"
         f"Max Drawdown: {state.get('max_drawdown_pct', 0.0):.2f}%\n"
-        f"Trades Today: {cache.get('trades_today', 0)} | Total: {len(state.get('trade_history', []))}\n"
+        f"Trades Today: {cache.get('trades_today', 0)} | Total: {len(state.get('trade_history', list()))}\n"
         f"Sharpe: {stats['sharpe']} | t-stat: {stats['t_stat']}"
     )
 
@@ -464,7 +464,7 @@ def run_omega_loop() -> None:
             vix = idx["vix"]
 
             if nifty_spot > 0 and vix > 0:
-                v_hist = cache.setdefault("vix_history", [])
+                v_hist = cache.setdefault("vix_history", list())
                 v_hist.append(vix)
                 if len(v_hist) > 40:
                     cache["vix_history"] = v_hist[-40:]
