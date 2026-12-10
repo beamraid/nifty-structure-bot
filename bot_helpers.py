@@ -68,6 +68,11 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int) -> float:
 
 def compute_institutional_levels(df: pd.DataFrame) -> dict:
     df = df.copy().sort_values("timestamp").reset_index(drop=True)
+    today_prefix = now_ist().strftime("%Y-%m-%d")
+    past_df = df[~df["timestamp"].astype(str).str.startswith(today_prefix)]
+    if not past_df.empty:
+        df = past_df.reset_index(drop=True)
+
     high_low = df["high"] - df["low"]
     high_close = (df["high"] - df["close"].shift(1)).abs()
     low_close = (df["low"] - df["close"].shift(1)).abs()
