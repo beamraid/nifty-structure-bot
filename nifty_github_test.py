@@ -24,7 +24,6 @@ SOFT_CIRCUIT_BREAKER_PCT = -5.65    # Triggers at -5.65% so 15s slip lands at -6
 VIX_MIN, VIX_MAX = 11.5, 16.5       # Optimal unidirectional expansion VIX band
 MAX_ACTIVE_LOOP_SECONDS = 840       # 14-minute 15s real-time polling loop
 
-
 def init_smart_api() -> SmartConnect:
     api_key = os.environ["ANGEL_API_KEY"]
     client_code = os.environ["ANGEL_CLIENT_CODE"]
@@ -37,18 +36,15 @@ def init_smart_api() -> SmartConnect:
         raise RuntimeError(f"SmartAPI login failed: {session}")
     return smart_api
 
-
 def fetch_scripmaster() -> pd.DataFrame:
     url = "https://angelbroking.com"
     resp = requests.get(url, timeout=20)
     resp.raise_for_status()
     return pd.DataFrame(resp.json())
 
-
 def get_ltp(smart_api: SmartConnect, exchange: str, symbol: str, token: str) -> float:
     res = smart_api.ltpData(exchange, symbol, token)
     return float(res["data"]["ltp"])
-
 
 def close_position(state: dict, exit_price: float, reason: str) -> dict:
     pos = state["active_position"]
@@ -81,7 +77,6 @@ def close_position(state: dict, exit_price: float, reason: str) -> dict:
         f"Updated Capital: Rs {state['current_capital']:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%"
     )
     return state
-
 
 def monitor_active_position_realtime(smart_api: SmartConnect, state: dict) -> dict:
     pos = state.get("active_position")
@@ -302,7 +297,6 @@ def main():
     )
 
     monitor_active_position_realtime(smart_api, state)
-
 
 if __name__ == "__main__":
     main()
