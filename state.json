@@ -73,7 +73,7 @@
     "retest_level": null,
     "pillars": [],
     "traded_today": false,
-    "eod_sent": false
+    "eod_sent": true
   },
   "trade_history": [
     {
