@@ -2,19 +2,19 @@
   "strategy_version": "v2.1-wave-liquidity",
   "mode": "PAPER_READ_ONLY",
   "initial_capital": 100000.0,
-  "current_capital": 103219.45,
+  "current_capital": 100741.68,
   "peak_capital": 103219.45,
-  "max_drawdown_pct": 0.0,
+  "max_drawdown_pct": 2.4,
   "risk_tier": "BASE_5.2_PCT",
-  "loss_streak": 0,
+  "loss_streak": 1,
   "day_count": 4,
   "last_processed_candle_ts": "2026-12-09T11:30:00+05:30",
-  "last_loss_ts": null,
+  "last_loss_ts": "2026-12-10T10:25:37.067160+05:30",
   "daily_stats": {
     "date": "2026-12-10",
     "day_start_capital": 103219.45,
-    "trades_taken": 0,
-    "daily_pnl": 0.0,
+    "trades_taken": 1,
+    "daily_pnl": -2477.77,
     "daily_loss_lock": false,
     "preopen_heartbeat_sent": true,
     "eod_scorecard_sent": false,
@@ -86,6 +86,21 @@
       "net_pnl": 3219.45,
       "exit_reason": "EOD_315PM_SQUAREOFF",
       "exit_time": "15:17 IST"
+    },
+    {
+      "date": "2026-12-10",
+      "engine": "ENGINE_B_FIB_CAM_REVERSAL",
+      "direction": "LONG",
+      "symbol": "NIFTY15DEC2625850CE",
+      "qty": 325,
+      "pyramided": false,
+      "entry_spot": 25895.15,
+      "exit_spot": 25872.15,
+      "avg_entry_opt": 201.55,
+      "exit_opt": 194.52,
+      "net_pnl": -2477.77,
+      "exit_reason": "STOP_LOSS_HIT",
+      "exit_time": "10:25 IST"
     }
   ],
   "synthetic_1h_bars": [
@@ -130,6 +145,13 @@
       "high": 25989.2,
       "low": 25953.0,
       "close": 25989.2
+    },
+    {
+      "bucket": "2026-12-10 10:15",
+      "open": 25895.15,
+      "high": 25895.15,
+      "low": 25872.15,
+      "close": 25872.15
     }
   ]
 }
