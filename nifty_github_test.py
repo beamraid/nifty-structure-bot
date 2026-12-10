@@ -157,13 +157,14 @@ def monitor_active_position_realtime(smart_api: SmartConnect, state: dict) -> di
                     f"Primary Qty: {new_qty} | Loss-Proof Floor Locked: +6.5% Capital"
                 )
 
-        # 3. CONTINUOUS PEAK-MTM RATCHET (>= +16% trails 60% of peak MTM) + TIERED LOCKS
+        # 3. CONTINUOUS PEAK-MTM RATCHET (>= +16% trails 60% of peak MTM & persists immediately)
         floor_pct = pos.get("locked_floor_pct")
         if peak_mtm >= 16.0:
             ratchet_floor = round(peak_mtm * 0.60, 2)
             if floor_pct is None or ratchet_floor > floor_pct:
                 pos["locked_floor_pct"] = ratchet_floor
                 floor_pct = ratchet_floor
+                save_state(state)
 
         if net_cap_pct >= 95.0 and (floor_pct is None or floor_pct < 72.0):
             pos["locked_floor_pct"] = 72.0
@@ -236,6 +237,7 @@ def main():
             "ib_low": None,
             "pillars": [],
             "trades_today": 0,
+            "last_entry_dir": None,
             "eod_sent": False
         }
         state["daily_cache"] = cache
@@ -343,6 +345,10 @@ def main():
     if not b_dir:
         return
 
+    # Prevent duplicate Trade #2 re-entry on the same extended 2BAR_MOMENTUM leg
+    if cache.get("trades_today", 0) >= 1 and trigger_type == "2BAR_MOMENTUM" and b_dir == cache.get("last_entry_dir"):
+        return
+
     # 4-Regime Selector + Loss-Streak Guard
     cur_dd = ((state["peak_capital"] - state["current_capital"]) / state["peak_capital"]) * 100.0
     if cur_dd >= 18.0:
@@ -405,6 +411,7 @@ def main():
     cache["ib_high"] = ib_high
     cache["ib_low"] = ib_low
     cache["trades_today"] = cache.get("trades_today", 0) + 1
+    cache["last_entry_dir"] = b_dir
     state["daily_cache"] = cache
     save_state(state)
 
