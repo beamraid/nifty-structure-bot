@@ -251,8 +251,6 @@ def fetch_scripmaster_df() -> pd.DataFrame:
     except Exception as e:
         print(f"[SCRIPMASTER_ERR] {e}")
         return pd.DataFrame()
-
-
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
@@ -295,6 +293,8 @@ def compute_bs_greeks(
         "daily_theta": round(daily_theta, 3),
         "gamma_theta_ratio": round(gamma_theta_ratio, 4),
     }
+
+
 def fetch_nifty_option_chain_candidates(
     scrip_df: pd.DataFrame, spot: float, direction: str, now_dt: datetime.datetime
 ) -> dict:
@@ -334,7 +334,7 @@ def fetch_nifty_option_chain_candidates(
         k = atm_strike + (offset * step)
         match = chain[np.isclose(chain["strike_val"], k)]
         if not match.empty:
-            row = match.iloc
+            row = match.iloc[0]
             cands[label] = {
                 "token": str(row["token"]),
                 "symbol": str(row["symbol"]),
@@ -446,11 +446,9 @@ def select_optimal_gamma_theta_structure(
         "entry_price": round(atm_ltp + best_otm_ltp, 2),
         "capital_deployed": cap_deployed,
     }
-
-
 def check_institutional_confluence(spot: float, direction: str, levels: dict) -> dict:
     if not levels:
-        return {"passed": False, "score": 0, "matched_levels":, "blocked": False}
+        return {"passed": False, "score": 0, "matched_levels": list(), "blocked": False}
 
     band = spot * 0.0038
     level_map = {
@@ -466,10 +464,10 @@ def check_institutional_confluence(spot: float, direction: str, levels: dict) ->
         "M_R3": levels.get("m_r3"),
         "M_S3": levels.get("m_s3"),
     }
-    for idx, fib in enumerate(levels.get("fib_levels",)):
+    for idx, fib in enumerate(levels.get("fib_levels", list())):
         level_map[f"FIB_{idx + 1}"] = fib
 
-    matched =
+    matched = list()
     for name, val in level_map.items():
         if val is None:
             continue
@@ -510,7 +508,7 @@ def compute_sharpe_tstat(daily_returns: list) -> dict:
     arr = np.array([float(x) for x in daily_returns], dtype=float)
     n = len(arr)
     if n < 2:
-        val = float(arr) if n == 1 else 0.0
+        val = float(arr.item(0)) if n == 1 else 0.0
         return {"days": n, "mean_ret": round(val, 3), "sharpe": 0.0, "t_stat": 0.0}
 
     mean_r = float(np.mean(arr))
@@ -553,4 +551,3 @@ def generate_gemini_audit(summary_payload: str) -> str:
         return "Gemini Audit: Empty response."
     except Exception as e:
         return f"Gemini Audit Error: {e}"
-
