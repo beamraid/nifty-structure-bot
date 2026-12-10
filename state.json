@@ -4,15 +4,15 @@
   "forward_test_day": 4,
   "total_forward_test_days": 180,
   "last_updated_ist": "2026-12-10 14:48:00 IST",
-  "initial_capital": 100000.00,
-  "current_capital": 94800.00,
-  "peak_capital": 100000.00,
-  "max_drawdown_pct": 5.20,
+  "initial_capital": 100000.0,
+  "current_capital": 94800.0,
+  "peak_capital": 100000.0,
+  "max_drawdown_pct": 5.2,
   "loss_streak": 1,
   "risk_parameters": {
     "capital_allocation_pct": 0.85,
     "soft_circuit_breaker_pct": -5.65,
-    "hard_max_loss_pct": -6.00,
+    "hard_max_loss_pct": -6.0,
     "spot_stop_loss_enabled": false,
     "profit_lock_tiers_pct": {
       "early_trigger": 3.0,
@@ -30,7 +30,7 @@
       "itm_offset_max": 350,
       "target_dte_min": 5,
       "target_dte_max": 12,
-      "max_spread_pct": 0.60,
+      "max_spread_pct": 0.6,
       "min_oi": 50000
     },
     "entry_window_start": "10:15",
@@ -41,8 +41,31 @@
   },
   "active_position": null,
   "daily_cache": {
-    "date": "",
-    "levels": {},
+    "date": "2026-12-10",
+    "levels": {
+      "prev_close": 25754.95,
+      "atr14": 368.48,
+      "compression_ratio": 0.724,
+      "vah": 26013.53,
+      "poc": 25725.79,
+      "val": 25410.65,
+      "avwap": 25659.8,
+      "w_r3": 25943.3,
+      "w_r4": 26131.65,
+      "w_s3": 25566.6,
+      "w_s4": 25378.26,
+      "m_r3": 26115.69,
+      "m_s3": 25394.21,
+      "fib_levels": [
+        23263.74,
+        23815.41,
+        24261.28,
+        24707.14,
+        25341.94,
+        27178.32,
+        21344.23
+      ]
+    },
     "ib_high": null,
     "ib_low": null,
     "breakout_seen": false,
@@ -58,8 +81,8 @@
       "symbol": "NIFTY15DEC2625900CE",
       "direction": "LONG",
       "entry_price": 219.74,
-      "exit_price": 194.20,
-      "net_pnl": -5200.00,
+      "exit_price": 194.2,
+      "net_pnl": -5200.0,
       "reason": "RECONCILED_DAY3_STOP_LOSS"
     }
   ]
