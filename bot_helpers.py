@@ -1,18 +1,16 @@
 import os
 import json
 import datetime
-import pytz
+from zoneinfo import ZoneInfo
 import requests
 import pandas as pd
 import numpy as np
 
-IST = pytz.timezone("Asia/Kolkata")
+IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = "state.json"
-
 
 def now_ist() -> datetime.datetime:
     return datetime.datetime.now(IST)
-
 
 def send_telegram_alert(message: str) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -22,12 +20,11 @@ def send_telegram_alert(message: str) -> None:
         return
     stamp = now_ist().strftime("%H:%M:%S IST")
     full_msg = f"{message}\n\n[Executed: {stamp}]"
-    url = f"https://telegram.org{token}/sendMessage"
+    url = "https://telegram.org" + token + "/sendMessage"
     try:
         requests.post(url, json={"chat_id": chat_id, "text": full_msg}, timeout=10)
     except Exception as e:
         print(f"[TELEGRAM_ERR] {e}")
-
 
 def load_state() -> dict:
     if os.path.exists(STATE_FILE):
@@ -45,11 +42,9 @@ def load_state() -> dict:
         "trade_history": []
     }
 
-
 def save_state(state: dict) -> None:
     with open(STATE_FILE, "w") as f:
         json.dump(state, f, indent=2)
-
 
 def compute_fno_charges(buy_price: float, sell_price: float, qty: int) -> float:
     """Computes realistic NSE Options STT, Exchange, SEBI, Stamp Duty, GST & 3-tick slip."""
@@ -153,7 +148,6 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels
     }
 
-
 def check_confluence_zone(spot: float, levels: dict, direction: str, tol: float = 45.0) -> tuple:
     """
     Requires >= 2 of 3 institutional pillars (HTF Fib, 1M/1W Camarilla, Value Area/AVWAP)
@@ -177,7 +171,6 @@ def check_confluence_zone(spot: float, levels: dict, direction: str, tol: float 
         aligned = spot < levels["poc"] and spot < levels["avwap"]
 
     return (len(matched) >= 2 and aligned), matched
-
 
 def select_liquid_deep_itm_option(smart_api, scrip_df: pd.DataFrame, spot: float, option_type: str):
     """
@@ -222,8 +215,10 @@ def select_liquid_deep_itm_option(smart_api, scrip_df: pd.DataFrame, spot: float
             ltp = float(item.get("ltp", 0))
             oi = int(item.get("opnInterest", 0))
             depth = item.get("depth", {})
-            best_bid = float(depth.get("buy", [{}])[0].get("price", ltp))
-            best_ask = float(depth.get("sell", [{}])[0].get("price", ltp))
+            buy_list = depth.get("buy") or [{}]
+            sell_list = depth.get("sell") or [{}]
+            best_bid = float(buy_list[0].get("price", ltp))
+            best_ask = float(sell_list[0].get("price", ltp))
             spread_pct = ((best_ask - best_bid) / ltp * 100.0) if ltp > 0 else 99.0
 
             if ltp > 50 and oi >= 50000 and spread_pct <= 0.60:
@@ -239,3 +234,4 @@ def select_liquid_deep_itm_option(smart_api, scrip_df: pd.DataFrame, spot: float
         except Exception:
             continue
     return None
+
