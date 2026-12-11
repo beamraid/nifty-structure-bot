@@ -27,7 +27,6 @@ EOD_SQUAREOFF_TIME = dt_time(15, 15)
 MARKET_CLOSE_TIME = dt_time(15, 30)
 CAS_SCORECARD_TIME = dt_time(15, 40)
 
-
 def log_info(msg: str) -> None:
     stamp = bh.now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
     print(f"[{stamp}] [{VERSION}] {msg}", flush=True)
@@ -39,7 +38,7 @@ def init_smartapi() -> SmartConnect:
     totp_secret = os.getenv("ANGEL_TOTP_SECRET", "").strip()
 
     if not all([api_key, client_code, mpin, totp_secret]):
-        raise RuntimeError("Missing Angel One SmartAPI environment credentials.")
+        raise RuntimeError("Missing Angel One SmartAPI environment credentials (ANGEL_API_KEY/CLIENT_CODE/MPIN/TOTP_SECRET).")
 
     smart = SmartConnect(api_key=api_key)
     totp_code = pyotp.TOTP(totp_secret).now()
@@ -47,7 +46,7 @@ def init_smartapi() -> SmartConnect:
     if not session or not session.get("status"):
         raise RuntimeError(f"SmartAPI login failed: {session}")
 
-    log_info("SmartAPI session authenticated successfully.")
+    log_info("SmartAPI session authenticated successfully via ANGEL_MPIN + TOTP.")
     return smart
 
 def fetch_candles(
@@ -80,7 +79,6 @@ def fetch_candles(
         df[col] = pd.to_numeric(df[col], errors="coerce")
     return df.dropna(subset=["open", "high", "low", "close"]).sort_values("timestamp").reset_index(drop=True)
 
-
 def fetch_spot_ltp(smart: SmartConnect, exchange: str, symbol: str, token: str, fallback: float = 0.0) -> float:
     try:
         time.sleep(0.30)
@@ -92,8 +90,6 @@ def fetch_spot_ltp(smart: SmartConnect, exchange: str, symbol: str, token: str, 
     except Exception as exc:
         log_info(f"LTP warning for {symbol}: {exc}")
     return fallback
-
-
 def build_session_context(df_daily: pd.DataFrame, df_5m: pd.DataFrame, df_bnf_5m: pd.DataFrame) -> dict:
     if df_5m.empty or df_daily.empty:
         return {}
@@ -149,6 +145,7 @@ def build_session_context(df_daily: pd.DataFrame, df_5m: pd.DataFrame, df_bnf_5m
         "bnf_last": bnf_last,
         "levels": inst_levels,
     }
+
 def evaluate_three_engine_entries(ctx: dict, state: dict) -> dict:
     """
     3-Engine Entry Architecture:
@@ -185,9 +182,7 @@ def evaluate_three_engine_entries(ctx: dict, state: dict) -> dict:
     conf_bull = bh.check_institutional_confluence(spot, "BULLISH", levels)
     conf_bear = bh.check_institutional_confluence(spot, "BEARISH", levels)
 
-    # ------------------------------------------------------------------
     # ENGINE 1: TIER1_SYNC (Nifty + BankNifty IB Sync -> 100% Size)
-    # ------------------------------------------------------------------
     if bnf_last > 0 and bnf_ib_h > 0 and bnf_ib_l > 0:
         if spot > (ib_high + buffer_pts) and bnf_last > bnf_ib_h and conf_bull.get("passed"):
             return {
@@ -204,9 +199,7 @@ def evaluate_three_engine_entries(ctx: dict, state: dict) -> dict:
                 "reason": f"SYNC_BEAR_IB (Nifty<{ib_low:.1f}, BNF<{bnf_ib_l:.1f}, Score={conf_bear['score']})",
             }
 
-    # ------------------------------------------------------------------
     # ENGINE 2: TIER2_SOLO (Decoupled Nifty IB + AVWAP/POC/EMA10 -> 75% Size)
-    # ------------------------------------------------------------------
     bull_stack = spot > max(ib_high + 4.0, avwap, ema10) and spot > poc
     bear_stack = spot < min(ib_low - 4.0, avwap, ema10) and spot < poc
 
@@ -225,9 +218,7 @@ def evaluate_three_engine_entries(ctx: dict, state: dict) -> dict:
             "reason": f"SOLO_BEAR_EXPANSION (Spot<{ib_low:.1f}/AVWAP/EMA10/POC, Score={conf_bear['score']})",
         }
 
-    # ------------------------------------------------------------------
     # ENGINE 3: TIER3_SWEEP (Failed IB / VAL / VAH Sweep Snapback -> 65% Size)
-    # ------------------------------------------------------------------
     session_low = ctx["session_low"]
     session_high = ctx["session_high"]
     sweep_floor = min(ib_low, val)
@@ -255,8 +246,6 @@ def evaluate_three_engine_entries(ctx: dict, state: dict) -> dict:
         "signal": None,
         "reason": f"NO_SETUP (Spot={spot:.1f}, IB=[{ib_low:.1f}-{ib_high:.1f}], AVWAP={avwap:.1f}, POC={poc:.1f})",
     }
-
-
 def fetch_option_ltp(smart: SmartConnect, symbol: str, token: str, fallback: float = 0.0) -> float:
     try:
         time.sleep(0.30)
@@ -268,7 +257,6 @@ def fetch_option_ltp(smart: SmartConnect, symbol: str, token: str, fallback: flo
     except Exception as exc:
         log_info(f"Option LTP fallback triggered for {symbol}: {exc}")
     return fallback
-
 
 def compute_active_mtm(smart: SmartConnect, pos: dict) -> tuple[float, float, float]:
     """
@@ -306,7 +294,6 @@ def compute_active_mtm(smart: SmartConnect, pos: dict) -> tuple[float, float, fl
     risk_basis = max(float(pos.get("risk_budget_inr", 1.0)), float(pos.get("capital_deployed", 1.0)) * 0.25, 1000.0)
     net_pnl_pct = (net_pnl / risk_basis) * 100.0
     return round(gross_pnl, 2), round(total_charges, 2), round(net_pnl_pct, 2)
-
 
 def execute_otm_pyramid_addon(
     smart: SmartConnect,
@@ -357,6 +344,7 @@ def execute_otm_pyramid_addon(
     pos["pyramid_stage"] = stage
     log_info(f"PYRAMID STAGE {stage}: +1 Lot {cand['symbol']} @ Rs {ltp:.2f} (Deployed Rs {pos['capital_deployed']:.2f})")
     return True
+
 def open_convex_position(
     smart: SmartConnect,
     scrip_df: pd.DataFrame,
@@ -430,8 +418,6 @@ def open_convex_position(
     bh.send_telegram_alert(msg)
     log_info(f"Opened {engine} {direction} | {structure['structure_type']} | Deployed Rs {structure['capital_deployed']:.2f}")
     return True
-
-
 def manage_active_position(
     smart: SmartConnect,
     scrip_df: pd.DataFrame,
@@ -537,7 +523,6 @@ def manage_active_position(
     log_info(f"Closed {pos['engine']} | Net PnL Rs {net_pnl_inr:+.2f} | {exit_reason}")
     return True
 
-
 def run_post_market_reports(state: dict) -> None:
     """
     03:40 PM IST SEBI CAS Daily Scorecard + Friday Gemini Quant Audit.
@@ -582,8 +567,6 @@ def run_post_market_reports(state: dict) -> None:
             bh.send_telegram_alert(f"🧠 FRIDAY GEMINI QUANT AUDIT\n{audit_text}")
             state["last_weekly_audit_date"] = today_str
             log_info("Friday Gemini Quant Audit dispatched.")
-
-
 def run_agent() -> None:
     start_ts = time.monotonic()
     last_telemetry_ts = 0.0
@@ -592,17 +575,18 @@ def run_agent() -> None:
     now_dt = bh.now_ist()
     today_str = now_dt.strftime("%Y-%m-%d")
 
+    if now_dt.weekday() >= 5:
+        log_info("Weekend detected. Skipping live session.")
+        return
+
     if state.get("session_date") != today_str:
         state["session_date"] = today_str
         state["trades_today"] = 0
         state["daily_pnl_inr"] = 0.0
         state["halted_today"] = False
-        if int(state.get("cooldown_sessions_left", 0)) > 0:
-            state["cooldown_sessions_left"] = max(0, int(state["cooldown_sessions_left"]) - 1)
+        state["cooldown_sessions_left"] = max(0, int(state.get("cooldown_sessions_left", 0)) - 1)
+        state["forward_test_day"] = int(state.get("forward_test_day", 5)) + 1
         bh.save_state(state)
-    if now_dt.weekday() >= 5:
-        log_info("Weekend detected. Skipping live session.")
-        return
 
     # Pre-login post-market gate (> 15:30 IST): dispatches CAS Scorecard & Friday Audit immediately
     if now_dt.time() > MARKET_CLOSE_TIME:
@@ -659,7 +643,5 @@ def run_agent() -> None:
     bh.save_state(state)
     log_info(f"480.0s cron cycle completed cleanly. Capital=Rs {state['current_capital']:,.2f}")
 
-
 if __name__ == "__main__":
     run_agent()
-
