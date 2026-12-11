@@ -2,7 +2,6 @@ name: Nifty 50 v9.0 Hyper-Convexity Forward Test
 
 on:
   schedule:
-    # Runs every 10 mins (:02, :12, :22, :32, :42, :52) Mon-Fri 09:02-15:52 IST (03:32-10:22 UTC)
     - cron: "2,12,22,32,42,52 3-10 * * 1-5"
   workflow_dispatch:
 
@@ -43,7 +42,7 @@ jobs:
             python stress_test_v9.py
           fi
 
-            - name: Execute v9.0-Hyper-Convexity Agent (480s Loop)
+      - name: Execute v9.0-Hyper-Convexity Agent
         env:
           ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
           ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
