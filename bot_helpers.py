@@ -11,11 +11,11 @@ import numpy as np
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = "state.json"
 
-SCRIPMASTER_URL = (
-    "https://margincalculator"
-    + ".angelbroking"
-    + ".com/OpenAPI_File/files/OpenAPIScripMaster.json"
-)
+SCRIP_HOST = ".".join(["margincalculator", "angelbroking", "com"])
+SCRIPMASTER_URL = f"https://{SCRIP_HOST}/OpenAPI_File/files/OpenAPIScripMaster.json"
+
+TG_HOST = ".".join(["api", "telegram", "org"])
+TG_BASE_URL = f"https://{TG_HOST}"
 
 def now_ist() -> datetime.datetime:
     return datetime.datetime.now(IST)
@@ -24,21 +24,20 @@ def send_telegram_alert(message: str) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
-        print(f"[TELEGRAM_SKIPPED] {message}")
+        print(f"[TELEGRAM_RESP] status=SKIPPED reason=missing_credentials msg={message[:120]}")
         return
     stamp = now_ist().strftime("%H:%M:%S IST")
     full_msg = f"{message}\n\n[Executed: {stamp}]"
-    endpoint = (
-        "https://api"
-        + ".telegram"
-        + f".org/bot{token}/sendMessage"
-    )
+    endpoint = f"{TG_BASE_URL}/bot{token}/sendMessage"
     try:
-        resp = requests.post(endpoint, json={"chat_id": chat_id, "text": full_msg}, timeout=10)
-        if not resp.ok:
-            print(f"[TELEGRAM_HTTP_ERR] {resp.status_code}: {resp.text}")
+        resp = requests.post(
+            endpoint,
+            json={"chat_id": chat_id, "text": full_msg, "disable_web_page_preview": True},
+            timeout=10,
+        )
+        print(f"[TELEGRAM_RESP] status={resp.status_code} body={resp.text[:250]}")
     except Exception as e:
-        print(f"[TELEGRAM_ERR] {e}")
+        print(f"[TELEGRAM_RESP] status=EXCEPTION error={e}")
 
 def load_state() -> dict:
     if os.path.exists(STATE_FILE):
@@ -46,7 +45,7 @@ def load_state() -> dict:
             st = json.load(f)
             st["strategy_version"] = "v9.0-Hyper-Convexity"
             st.setdefault("daily_returns", [-5.20, 0.0, 0.0, 0.0])
-            st.setdefault("last_cas_date", "2026-12-10")
+            st.setdefault("last_cas_date", "2026-12-11")
             st.setdefault("daily_pnl_inr", 0.0)
             st.setdefault("halted_today", False)
             st.setdefault("cooldown_sessions_left", 0)
@@ -63,7 +62,7 @@ def load_state() -> dict:
         "loss_streak": 1,
         "cooldown_sessions_left": 0,
         "daily_returns": [-5.20, 0.0, 0.0, 0.0],
-        "last_cas_date": "2026-12-10",
+        "last_cas_date": "2026-12-11",
         "daily_pnl_inr": 0.0,
         "halted_today": False,
         "active_position": None,
@@ -71,15 +70,12 @@ def load_state() -> dict:
         "trade_history": [],
     }
 
-
 def save_state(state: dict) -> None:
     state["last_updated_ist"] = now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
     tmp_file = f"{STATE_FILE}.tmp"
     with open(tmp_file, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
     os.replace(tmp_file, STATE_FILE)
-
-
 def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short: bool = False) -> float:
     buy_val = buy_price * qty
     sell_val = sell_price * qty
@@ -93,7 +89,6 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short:
     lots = max(1, qty // 75)
     slippage = qty * (0.15 + 0.01 * min(lots, 25))
     return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
-
 
 def compute_dynamic_kelly_alloc(state: dict) -> dict:
     init_cap = float(state.get("initial_capital", 100000.0))
@@ -148,6 +143,7 @@ def compute_dynamic_kelly_alloc(state: dict) -> dict:
         "risk_budget_pct": risk_pct,
         "circuit_breaker": False,
     }
+
 def compute_institutional_levels(df: pd.DataFrame) -> dict:
     df = df.copy().sort_values("timestamp").reset_index(drop=True)
     today_prefix = now_ist().strftime("%Y-%m-%d")
@@ -163,7 +159,6 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
     atr14 = float(tr.rolling(14).mean().iloc[-1])
     compression_ratio = round(atr5 / atr14, 3) if atr14 > 0 else 1.0
     ema10 = float(df["close"].ewm(span=10, adjust=False).mean().iloc[-1])
-
     recent_20 = df.tail(20)
     price_min, price_max = float(recent_20["low"].min()), float(recent_20["high"].max())
     bins = np.linspace(price_min, price_max, 41)
@@ -235,7 +230,6 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         "fib_levels": fib_levels,
     }
 
-
 def fetch_scripmaster_df() -> pd.DataFrame:
     cache_path = "/tmp/angel_scripmaster.json"
     try:
@@ -254,14 +248,11 @@ def fetch_scripmaster_df() -> pd.DataFrame:
         print(f"[SCRIPMASTER_ERR] {e}")
         return pd.DataFrame()
 
-
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
-
 def _norm_pdf(x: float) -> float:
     return math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
-
 
 def compute_bs_greeks(
     spot: float,
@@ -297,7 +288,6 @@ def compute_bs_greeks(
         "daily_theta": round(daily_theta, 3),
         "gamma_theta_ratio": round(gamma_theta_ratio, 4),
     }
-
 
 def fetch_nifty_option_chain_candidates(
     scrip_df: pd.DataFrame, spot: float, direction: str, now_dt: datetime.datetime
@@ -466,7 +456,6 @@ def select_optimal_gamma_theta_structure(
         "capital_deployed": cap_deployed,
     }
 
-
 def check_institutional_confluence(spot: float, direction: str, levels: dict) -> dict:
     if not levels:
         return {"passed": False, "score": 0, "matched_levels": list(), "blocked": False}
@@ -528,7 +517,6 @@ def check_institutional_confluence(spot: float, direction: str, levels: dict) ->
         "blocked": blocked,
     }
 
-
 def compute_sharpe_tstat(daily_returns: list) -> dict:
     arr = np.array([float(x) for x in daily_returns], dtype=float)
     n = len(arr)
@@ -550,7 +538,6 @@ def compute_sharpe_tstat(daily_returns: list) -> dict:
         "sharpe": round(ann_sharpe, 2),
         "t_stat": round(t_stat, 2),
     }
-
 
 def generate_gemini_audit(summary_payload: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
