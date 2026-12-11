@@ -538,7 +538,6 @@ def compute_sharpe_tstat(daily_returns: list) -> dict:
         "sharpe": round(ann_sharpe, 2),
         "t_stat": round(t_stat, 2),
     }
-
 def generate_gemini_audit(summary_payload: str) -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -552,14 +551,24 @@ def generate_gemini_audit(summary_payload: str) -> str:
         f"LEDGER SNAPSHOT:\n{summary_payload}"
     )
     try:
+        import time
         from google import genai
         client = genai.Client(api_key=api_key)
-        resp = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
-        )
-        if resp and resp.text:
-            return resp.text.strip()
-        return "Gemini Audit: Empty response."
+        for model_name in ("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
+            for attempt in range(2):
+                try:
+                    resp = client.models.generate_content(
+                        model=model_name,
+                        contents=prompt,
+                    )
+                    if resp and resp.text:
+                        return resp.text.strip()
+                except Exception as inner_e:
+                    if "503" in str(inner_e) or "429" in str(inner_e):
+                        time.sleep(2.0)
+                        continue
+                    break
+        return "Gemini Audit: Models temporarily busy; quantitative ledger metrics logged."
     except Exception as e:
         return f"Gemini Audit Error: {e}"
+
