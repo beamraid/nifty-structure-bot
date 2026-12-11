@@ -29,7 +29,7 @@ def send_telegram_alert(message: str) -> None:
         return
     stamp = now_ist().strftime("%H:%M:%S IST")
     full_msg = f"{message}\n\n[Executed: {stamp}]"
-    url = f"https://telegram.org{token}/sendMessage"
+    url = "https://telegram.org" + f"/bot{token}/sendMessage"
     try:
         resp = requests.post(url, json={"chat_id": chat_id, "text": full_msg}, timeout=10)
         if not resp.ok:
@@ -91,6 +91,8 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short:
     lots = max(1, qty // 75)
     slippage = qty * (0.15 + 0.01 * min(lots, 25))
     return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
+
+
 def compute_dynamic_kelly_alloc(state: dict) -> dict:
     init_cap = float(state.get("initial_capital", 100000.0))
     peak = max(float(state.get("peak_capital", init_cap)), init_cap)
@@ -144,8 +146,6 @@ def compute_dynamic_kelly_alloc(state: dict) -> dict:
         "risk_budget_pct": risk_pct,
         "circuit_breaker": False,
     }
-
-
 def compute_institutional_levels(df: pd.DataFrame) -> dict:
     df = df.copy().sort_values("timestamp").reset_index(drop=True)
     today_prefix = now_ist().strftime("%Y-%m-%d")
@@ -232,6 +232,8 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         "m_s3": m_s3,
         "fib_levels": fib_levels,
     }
+
+
 def fetch_scripmaster_df() -> pd.DataFrame:
     cache_path = "/tmp/angel_scripmaster.json"
     try:
