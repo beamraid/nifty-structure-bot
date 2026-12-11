@@ -13,15 +13,17 @@
     -5.2,
     0.0,
     0.0,
+    0.0,
     0.0
   ],
-  "last_cas_date": "2026-12-10",
-  "last_weekly_audit_date": "2026-12-04",
+  "last_cas_date": "2026-12-11",
+  "last_weekly_audit_date": "2026-12-11",
   "session_date": "2026-12-11",
   "trades_today": 0,
   "daily_pnl_inr": 0.0,
   "halted_today": false,
   "active_position": null,
   "daily_cache": {},
-  "trade_history": []
+  "trade_history": [],
+  "last_updated_ist": "2026-12-11 16:59:33 IST"
 }
