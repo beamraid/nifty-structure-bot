@@ -1,48 +1,45 @@
-name: Nifty 50 v9.0 Hyper-Convexity Forward Test
+name: Nifty 50 180-Day Paper Forward Test (v9.0)
 
 on:
   schedule:
-    - cron: "2,12,22,32,42,52 3-10 * * 1-5"
+    # Monday to Friday, 09:15 IST to 15:55 IST (03:45 UTC to 10:25 UTC) every 5 minutes
+    - cron: '*/5 3-10 * * 1-5'
+
   workflow_dispatch:
+    inputs:
+      run_mode:
+        description: 'Select execution mode'
+        required: true
+        default: 'PING'
+        type: choice
+        options:
+          - PING
+          - STRESS_TEST
+          - SCHEDULED
 
 permissions:
   contents: write
 
-concurrency:
-  group: nifty-forward-test-lock
-  cancel-in-progress: false
-
 jobs:
-  run-bot:
+  forward-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
+        uses: actions/checkout@v4
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-          cache: "pip"
+          python-version: '3.11'
+          cache: 'pip'
 
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Pre-Flight Syntax & Stress Verification
-        run: |
-          python -m py_compile bot_helpers.py nifty_github_test.py
-          if [ -f "stress_test_v9.py" ]; then
-            python -m py_compile stress_test_v9.py
-            python stress_test_v9.py
-          fi
-
-      - name: Execute v9.0-Hyper-Convexity Agent
+      - name: Execute Strategy / Ping / Stress Test
         env:
           ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
           ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
@@ -51,18 +48,19 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          RUN_MODE: ${{ github.event.inputs.run_mode || 'SCHEDULED' }}
         run: |
-          python nifty_github_test.py
-
-      - name: Persist Reconciled Ledger State
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@https://github.com"
-          git add state.json
-          if ! git diff --staged --quiet; then
-            git commit -m "chore(ledger): update v9.0 paper forward-test state [skip ci]"
-            git pull --rebase origin main
-            git push origin main
+          if [ "$RUN_MODE" = "STRESS_TEST" ]; then
+            python stress_test_v9.py
           else
-            echo "No state.json changes to commit."
+            python nifty_github_test.py
           fi
+
+      - name: Commit Updated State
+        if: ${{ github.event.inputs.run_mode != 'STRESS_TEST' }}
+        run: |
+          git config --local user.email "github-actions[bot]@https://github.com"
+          git config --local user.name "github-actions[bot]"
+          git add state.json
+          git diff --staged --quiet || git commit -m "chore: update state.json [skip ci]"
+          git push
