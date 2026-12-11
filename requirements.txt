@@ -1,9 +1,10 @@
-pandas
-numpy
-requests
-pyotp
 smartapi-python
+pyotp
 logzero
 websocket-client
+requests
+pandas
+numpy
 google-genai
+
 
