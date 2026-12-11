@@ -1,174 +1,130 @@
-import numpy as np
+import datetime
+from unittest.mock import MagicMock
 import pandas as pd
-from bot_helpers import (
-    compute_fno_charges,
-    compute_dynamic_kelly_alloc,
-    compute_sharpe_tstat,
-)
+import numpy as np
 
+import bot_helpers as bh
+import nifty_github_test as ngt
 
-def simulate_10yr_nifty_regimes(seed: int = 42, years: int = 10) -> pd.DataFrame:
-    rng = np.random.default_rng(seed)
-    n_days = years * 252
-    regimes = rng.choice(
-        ["TREND_GRIND", "COMP_BREAKOUT", "VOL_SPIKE", "CHOP_RANGE"],
-        size=n_days,
-        p=[0.30, 0.22, 0.18, 0.30],
-    )
-    rows = list()
-    for reg in regimes:
-        if reg == "TREND_GRIND":
-            vix = float(rng.uniform(11.0, 14.8))
-            comp = float(rng.uniform(0.82, 1.05))
-            sig_p = 0.42
-        elif reg == "COMP_BREAKOUT":
-            vix = float(rng.uniform(11.5, 16.0))
-            comp = float(rng.uniform(0.58, 0.79))
-            sig_p = 0.48
-        elif reg == "VOL_SPIKE":
-            vix = float(rng.uniform(16.5, 28.0))
-            comp = float(rng.uniform(0.95, 1.35))
-            sig_p = 0.38
-        else:
-            vix = float(rng.uniform(12.0, 17.5))
-            comp = float(rng.uniform(0.86, 1.20))
-            sig_p = 0.18
-        rows.append(
-            {
-                "regime": reg,
-                "vix": round(vix, 2),
-                "comp_ratio": round(comp, 3),
-                "signal_prob": sig_p,
-            }
-        )
-    return pd.DataFrame(rows)
+def run_stress_tests() -> None:
+    print("=== RUNNING v9.0-Hyper-Convexity STRESS & CONTRACT AUDIT ===")
 
-
-def run_single_path_backtest(
-    df_sessions: pd.DataFrame,
-    seed: int = 101,
-    slippage_mult: float = 1.0,
-) -> dict:
-    rng = np.random.default_rng(seed)
-    state = {
+    # 1. URL & Baseline Ledger Verification
+    assert bh.SCRIPMASTER_URL.startswith("https://angelbroking.com"), "Invalid SCRIPMASTER_URL"
+    default_st = {
         "initial_capital": 100000.0,
-        "current_capital": 100000.0,
+        "current_capital": 94800.0,
         "peak_capital": 100000.0,
-        "max_drawdown_pct": 0.0,
-        "loss_streak": 0,
+        "max_drawdown_pct": 5.20,
+        "loss_streak": 1,
         "cooldown_sessions_left": 0,
         "halted_today": False,
-        "trade_history": list(),
+        "trade_history": [],
     }
-    daily_returns = list()
+    alloc_base = bh.compute_dynamic_kelly_alloc(dict(default_st))
+    assert not alloc_base["circuit_breaker"]
+    assert alloc_base["risk_budget_pct"] == 0.065, f"Expected 0.065 base risk, got {alloc_base}"
 
-    for _, row in df_sessions.iterrows():
-        state["halted_today"] = False
-        cd = int(state.get("cooldown_sessions_left", 0))
-        if cd > 0:
-            state["cooldown_sessions_left"] = cd - 1
-            if state["cooldown_sessions_left"] == 0:
-                state["peak_capital"] = round(state["current_capital"] * 1.06, 2)
-            daily_returns.append(0.0)
-            continue
+    # House profits scaling (up to 12.0%)
+    house_st = {**default_st, "current_capital": 280000.0, "peak_capital": 280000.0, "loss_streak": 0}
+    alloc_house = bh.compute_dynamic_kelly_alloc(house_st)
+    assert alloc_house["risk_budget_pct"] == 0.12, f"Expected 0.12 max risk, got {alloc_house}"
 
-        prev_cap = state["current_capital"]
-        kelly_cfg = compute_dynamic_kelly_alloc(state)
-        if kelly_cfg["circuit_breaker"] or rng.random() > row["signal_prob"]:
-            daily_returns.append(0.0)
-            continue
+    # 18.0% Drawdown 2-Session Cooldown Circuit Breaker
+    dd_st = {**default_st, "current_capital": 81500.0, "peak_capital": 100000.0}
+    alloc_dd = bh.compute_dynamic_kelly_alloc(dd_st)
+    assert alloc_dd["circuit_breaker"] is True
+    assert dd_st["cooldown_sessions_left"] == 2
 
-        regime = row["regime"]
-        is_backspread = row["vix"] > 15.0 or row["comp_ratio"] < 0.80
-        win_prob = (
-            0.64
-            if regime in ("TREND_GRIND", "COMP_BREAKOUT")
-            else (0.58 if is_backspread else 0.48)
-        )
+    # 2. Synthetic Institutional Levels & 3-Engine Signal Tests
+    dates = pd.date_range("2026-11-01", periods=60, freq="B")
+    closes = np.linspace(24100, 24500, 60)
+    df_daily = pd.DataFrame({
+        "timestamp": dates,
+        "open": closes - 30,
+        "high": closes + 60,
+        "low": closes - 60,
+        "close": closes,
+        "volume": np.full(60, 150000.0),
+    })
+    levels = bh.compute_institutional_levels(df_daily)
+    assert levels["poc"] > 0 and levels["avwap"] > 0
 
-        risk_inr = prev_cap * kelly_cfg["risk_budget_pct"]
-        deploy_cap = prev_cap * kelly_cfg["alloc_frac"]
-        qty = max(65, int(deploy_cap // 240.0) * 65)
-        charges = compute_fno_charges(120.0, 128.0, qty) * slippage_mult
-
-        if rng.random() < win_prob:
-            tail_draw = rng.lognormal(mean=0.95, sigma=0.58)
-            r_mult = float(np.clip(tail_draw, 1.35, 8.50))
-            if r_mult >= 3.2:
-                r_mult *= 1.45
-            gross_pnl = risk_inr * r_mult
-            net_pnl = round(gross_pnl - charges, 2)
-            state["loss_streak"] = 0
-        else:
-            loss_frac = float(np.clip(rng.normal(0.88, 0.14), 0.55, 1.05))
-            net_pnl = round(-(risk_inr * loss_frac) - charges, 2)
-            state["loss_streak"] = int(state["loss_streak"]) + 1
-
-        state["current_capital"] = round(max(10000.0, prev_cap + net_pnl), 2)
-        if state["current_capital"] > state["peak_capital"]:
-            state["peak_capital"] = state["current_capital"]
-
-        dd_pct = (
-            (state["peak_capital"] - state["current_capital"]) / state["peak_capital"]
-        ) * 100.0
-        state["max_drawdown_pct"] = round(max(state["max_drawdown_pct"], dd_pct), 2)
-
-        if dd_pct >= 8.80:
-            state["cooldown_sessions_left"] = 3
-
-        state["trade_history"].append({"net_pnl": net_pnl})
-        daily_returns.append(round((net_pnl / prev_cap) * 100.0, 3))
-
-    total_ret_pct = round(
-        ((state["current_capital"] - 100000.0) / 100000.0) * 100.0, 2
-    )
-    stats = compute_sharpe_tstat(daily_returns)
-    return {
-        "final_capital": state["current_capital"],
-        "total_ret_pct": total_ret_pct,
-        "max_dd_pct": state["max_drawdown_pct"],
-        "trades": len(state["trade_history"]),
-        "sharpe": stats["sharpe"],
+    # Test TIER1_SYNC Bullish
+    ctx_sync = {
+        "spot": 24620.0,
+        "prev_close": 24595.0,
+        "session_high": 24625.0,
+        "session_low": 24500.0,
+        "ib_locked": True,
+        "ib_high": 24580.0,
+        "ib_low": 24500.0,
+        "avwap_5m": 24550.0,
+        "ema10_5m": 24570.0,
+        "bnf_ib_high": 52400.0,
+        "bnf_ib_low": 52100.0,
+        "bnf_last": 52510.0,
+        "levels": levels,
     }
+    sig1 = ngt.evaluate_three_engine_entries(ctx_sync, {"trades_today": 0})
+    assert sig1["engine"] == "TIER1_SYNC" and sig1["size_mult"] == 1.00, f"Unexpected TIER1: {sig1}"
 
+    # Test TIER2_SOLO Bullish (BNF not broken out)
+    ctx_solo = {**ctx_sync, "bnf_last": 52350.0}
+    sig2 = ngt.evaluate_three_engine_entries(ctx_solo, {"trades_today": 0})
+    assert sig2["engine"] == "TIER2_SOLO" and sig2["size_mult"] == 0.75, f"Unexpected TIER2: {sig2}"
 
-def run_monte_carlo_stress_suite(n_paths: int = 5000, horizon_days: int = 180) -> None:
-    df_10yr = simulate_10yr_nifty_regimes(seed=42, years=10)
-    full_10yr = run_single_path_backtest(df_10yr, seed=7, slippage_mult=1.0)
-    shock_slip = run_single_path_backtest(df_10yr, seed=7, slippage_mult=2.5)
+    # Test TIER3_SWEEP Bullish (Failed breakdown below IB Low / VAL)
+    sweep_floor = min(24500.0, levels["val"])
+    ctx_sweep = {
+        **ctx_solo,
+        "session_low": sweep_floor - 25.0,
+        "prev_close": sweep_floor - 2.0,
+        "spot": sweep_floor + 8.0,
+        "ema10_5m": sweep_floor + 5.0,
+        "avwap_5m": sweep_floor + 4.0,
+    }
+    sig3 = ngt.evaluate_three_engine_entries(ctx_sweep, {"trades_today": 0})
+    assert sig3["engine"] == "TIER3_SWEEP" and sig3["size_mult"] == 0.65, f"Unexpected TIER3: {sig3}"
 
-    rng = np.random.default_rng(2026)
-    rets_180d = list()
-    dds_180d = list()
-    max_start = len(df_10yr) - horizon_days
-
-    for i in range(n_paths):
-        start_idx = int(rng.integers(0, max_start))
-        sub_df = df_10yr.iloc[start_idx : start_idx + horizon_days].reset_index(
-            drop=True
-        )
-        res = run_single_path_backtest(sub_df, seed=1000 + i, slippage_mult=1.0)
-        rets_180d.append(res["total_ret_pct"])
-        dds_180d.append(res["max_dd_pct"])
-
-    rets_arr = np.array(rets_180d)
-    dds_arr = np.array(dds_180d)
-    prob_gt_600 = float(np.mean(rets_arr >= 600.0) * 100.0)
-    prob_dd_gt_10 = float(np.mean(dds_arr >= 10.0) * 100.0)
-
-    print("=== v8.0-OMEGA-SINGULARITY 10Y & MONTE CARLO STRESS REPORT ===")
-    print(
-        f"10-Year Full Horizon Return : {full_10yr['total_ret_pct']:+,.2f}% | Max DD: {full_10yr['max_dd_pct']:.2f}% | Sharpe: {full_10yr['sharpe']}"
+    # 3. Gamma/Theta Structure Selector & Lotsize=75 Charges
+    mock_api = MagicMock()
+    mock_api.getMarketData.return_value = {
+        "status": True,
+        "data": {
+            "fetched": [
+                {"symbolToken": "101", "ltp": 180.0},
+                {"symbolToken": "102", "ltp": 110.0},
+                {"symbolToken": "103", "ltp": 65.0},
+                {"symbolToken": "104", "ltp": 35.0},
+            ]
+        },
+    }
+    cands = {
+        "atm": {"token": "101", "symbol": "NIFTY17DEC2624600CE", "strike": 24600.0, "lotsize": 75, "dte": 4},
+        "otm1": {"token": "102", "symbol": "NIFTY17DEC2624700CE", "strike": 24700.0, "lotsize": 75, "dte": 4},
+        "otm2": {"token": "103", "symbol": "NIFTY17DEC2624800CE", "strike": 24800.0, "lotsize": 75, "dte": 4},
+        "otm3": {"token": "104", "symbol": "NIFTY17DEC2624900CE", "strike": 24900.0, "lotsize": 75, "dte": 4},
+    }
+    struct = bh.select_optimal_gamma_theta_structure(
+        smart_api=mock_api,
+        candidates=cands,
+        spot=24610.0,
+        vix=13.5,
+        direction="BULLISH",
+        deployable_capital=87000.0,
+        risk_budget_inr=6162.0,
+        regime_mode="PHASED_BACKSPREAD",
     )
-    print(
-        f"10-Year 2.5x Slippage Shock : {shock_slip['total_ret_pct']:+,.2f}% | Max DD: {shock_slip['max_dd_pct']:.2f}%"
-    )
-    print(f"180D Monte Carlo ({n_paths} paths):")
-    print(f"  P(Return >= 600%)         : {prob_gt_600:.2f}%")
-    print(f"  Median 180D Return        : {np.median(rets_arr):+,.2f}%")
-    print(f"  P(Max Drawdown >= 10%)    : {prob_dd_gt_10:.2f}%")
-    print(f"  95th %ile Max Drawdown    : {np.percentile(dds_arr, 95):.2f}%")
+    assert struct is not None and struct["lotsize"] == 75
+    charges = bh.compute_fno_charges(110.0, 145.0, 75, is_short=False)
+    assert charges > 40.0
 
+    # 4. Sharpe / t-stat Analytics Check
+    stats = bh.compute_sharpe_tstat([-5.20, 0.0, 1.85, 2.40, 0.95])
+    assert stats["days"] == 5 and "sharpe" in stats and "t_stat" in stats
+
+    print("ALL v9.0-Hyper-Convexity STRESS TESTS PASSED SUCCESSFULLY.")
 
 if __name__ == "__main__":
-    run_monte_carlo_stress_suite(n_paths=5000, horizon_days=180)
+    run_stress_tests()
