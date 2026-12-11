@@ -279,7 +279,7 @@ def close_v9_position(state: dict, exit_price: float, reason: str, spot: float) 
     if not pos:
         return state
 
-    lotsize = int(pos.get("lotsize", DEFAULT_LOT_SIZE))
+        lotsize = int(pos.get("lotsize", DEFAULT_LOT_SIZE))
     p_lots = int(pos.get("primary_lots", 1))
     s_lots = int(pos.get("secondary_lots", 0))
     total_qty = (p_lots + s_lots) * lotsize
@@ -366,9 +366,10 @@ def manage_v9_position(state: dict, smart_api: SmartConnect, spot: float, vix: f
     # 2. Two-Stage Convexity Pyramiding (+18% Stage 1, +45% Stage 2) before 14:45 IST
     before_cutoff = (ist_now.hour < 14) or (ist_now.hour == 14 and ist_now.minute < 45)
     if before_cutoff and pos["structure_type"] == "TREND_ACCEL_ATM_OTM":
-        if pos.get("pyramid_stage", 0) == 0 and gain_pct >= 0.18:
+            
+            if pos.get("pyramid_stage", 0) == 0 and gain_pct >= 0.18:
             add_p = max(1, int(math.floor(pos["initial_primary_lots"] * 0.50)))
-            add_s = max(1, int(math.floor(pos["initial_secondary_lots"] * 0.50))) if pos["initial_secondary_lots"] > 0 else 0
+            add_s = add_p if pos["initial_secondary_lots"] > 0 else 0
             old_u = pos["primary_lots"]
             new_u = old_u + add_p
             pos["entry_price"] = round(((entry_price * old_u) + (cur_spread * add_p)) / new_u, 2)
@@ -383,7 +384,7 @@ def manage_v9_position(state: dict, smart_api: SmartConnect, spot: float, vix: f
             )
         elif pos.get("pyramid_stage", 0) == 1 and gain_pct >= 0.45:
             add_p = max(1, int(math.floor(pos["initial_primary_lots"] * 0.35)))
-            add_s = max(1, int(math.floor(pos["initial_secondary_lots"] * 0.35))) if pos["initial_secondary_lots"] > 0 else 0
+            add_s = add_p if pos["initial_secondary_lots"] > 0 else 0
             old_u = pos["primary_lots"]
             new_u = old_u + add_p
             pos["entry_price"] = round(((entry_price * old_u) + (cur_spread * add_p)) / new_u, 2)
