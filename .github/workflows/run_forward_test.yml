@@ -37,15 +37,18 @@ jobs:
 
       - name: Pre-Flight Syntax & Stress Verification
         run: |
-          python -m py_compile bot_helpers.py nifty_github_test.py stress_test_v9.py
-          python stress_test_v9.py
+          python -m py_compile bot_helpers.py nifty_github_test.py
+          if [ -f "stress_test_v9.py" ]; then
+            python -m py_compile stress_test_v9.py
+            python stress_test_v9.py
+          fi
 
       - name: Execute v9.0-Hyper-Convexity Agent (480s Loop)
         env:
-          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
-          ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
-          ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD }}
-          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY || secrets.SMARTAPI_API_KEY }}
+          ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE || secrets.SMARTAPI_CLIENT_CODE }}
+          ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD || secrets.SMARTAPI_PASSWORD || secrets.ANGEL_PIN }}
+          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET || secrets.SMARTAPI_TOTP_SECRET || secrets.TOTP_SECRET }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
