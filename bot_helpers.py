@@ -86,7 +86,7 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short:
     sebi = turnover * 0.000001
     stamp = (sell_val if is_short else buy_val) * 0.00003
     gst = 0.18 * (brokerage + exch_txn + sebi)
-    lots = max(1, qty // 75)
+    lots = max(1, qty // 65)
     slippage = qty * (0.15 + 0.01 * min(lots, 25))
     return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
 
@@ -307,7 +307,7 @@ def fetch_nifty_option_chain_candidates(
         return {}
 
     df["strike_val"] = pd.to_numeric(df["strike"], errors="coerce") / 100.0
-    df["lotsize"] = pd.to_numeric(df["lotsize"], errors="coerce").fillna(75).astype(int)
+    df["lotsize"] = pd.to_numeric(df["lotsize"], errors="coerce").fillna(65).astype(int)
     df["expiry_dt"] = pd.to_datetime(df["expiry"], format="%d%b%Y", errors="coerce")
     df = df.dropna(subset=["strike_val", "expiry_dt"])
 
