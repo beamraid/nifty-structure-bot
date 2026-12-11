@@ -16,6 +16,7 @@ SCRIPMASTER_URL = (
     "/OpenAPI_File/files/OpenAPIScripMaster.json"
 )
 
+
 def now_ist() -> datetime.datetime:
     return datetime.datetime.now(IST)
 
@@ -28,7 +29,7 @@ def send_telegram_alert(message: str) -> None:
         return
     stamp = now_ist().strftime("%H:%M:%S IST")
     full_msg = f"{message}\n\n[Executed: {stamp}]"
-        url = f"https://telegram.org{token}/sendMessage"
+    url = f"https://telegram.org{token}/sendMessage"
     try:
         resp = requests.post(url, json={"chat_id": chat_id, "text": full_msg}, timeout=10)
         if not resp.ok:
