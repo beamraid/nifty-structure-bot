@@ -11,16 +11,14 @@ import numpy as np
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = "state.json"
 
-SCRIPMASTER_URL = "".join([
-    "https://",
-    "margincalculator.",
-    "https://angelbroking.com",
-])
-
+SCRIPMASTER_URL = (
+    "https://margincalculator"
+    + ".angelbroking"
+    + ".com/OpenAPI_File/files/OpenAPIScripMaster.json"
+)
 
 def now_ist() -> datetime.datetime:
     return datetime.datetime.now(IST)
-
 
 def send_telegram_alert(message: str) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -30,14 +28,17 @@ def send_telegram_alert(message: str) -> None:
         return
     stamp = now_ist().strftime("%H:%M:%S IST")
     full_msg = f"{message}\n\n[Executed: {stamp}]"
-    endpoint = "".join(["https://", "api.", "telegram.org/bot", token, "/sendMessage"])
+    endpoint = (
+        "https://api"
+        + ".telegram"
+        + f".org/bot{token}/sendMessage"
+    )
     try:
         resp = requests.post(endpoint, json={"chat_id": chat_id, "text": full_msg}, timeout=10)
         if not resp.ok:
             print(f"[TELEGRAM_HTTP_ERR] {resp.status_code}: {resp.text}")
     except Exception as e:
         print(f"[TELEGRAM_ERR] {e}")
-
 
 def load_state() -> dict:
     if os.path.exists(STATE_FILE):
