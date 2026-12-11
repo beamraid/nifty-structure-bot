@@ -1,76 +1,66 @@
-name: Nifty 50 180-Day Paper Forward Test
+name: Nifty 50 v9.0 Hyper-Convexity Forward Test
 
 on:
+  schedule:
+    # Runs every 10 mins (:02, :12, :22, :32, :42, :52) Mon-Fri 09:02-15:52 IST (03:32-10:22 UTC)
+    - cron: "2,12,22,32,42,52 3-10 * * 1-5"
   workflow_dispatch:
-    inputs:
-      mode:
-        description: 'Execution mode (run = live agent, ping = test connectivity)'
-        required: false
-        default: 'run'
-        type: choice
-        options:
-          - run
-          - ping
+
+permissions:
+  contents: write
 
 concurrency:
   group: nifty-forward-test-lock
   cancel-in-progress: false
 
-permissions:
-  contents: write
-
 jobs:
-  run-forward-test:
+  run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Repository
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - name: Set up Python
+      - name: Set up Python 3.11
         uses: actions/setup-python@v6
         with:
-          python-version: '3.11'
-          cache: 'pip'
+          python-version: "3.11"
+          cache: "pip"
 
-      - name: Install dependencies
+      - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify Python syntax
+      - name: Pre-Flight Syntax & Stress Verification
         run: |
-          python -m py_compile bot_helpers.py nifty_github_test.py
+          python -m py_compile bot_helpers.py nifty_github_test.py stress_test_v9.py
+          python stress_test_v9.py
 
-      - name: Run Nifty Forward Testing Agent
+      - name: Execute v9.0-Hyper-Convexity Agent (480s Loop)
         env:
-          RUN_MODE: ${{ github.event.inputs.mode || 'run' }}
           ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
           ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
-          ANGEL_MPIN: ${{ secrets.ANGEL_MPIN }}
+          ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD }}
           ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python nifty_github_test.py
 
-      - name: Commit and push updated state.json
+      - name: Persist Reconciled Ledger State
         run: |
-          git config --local user.email "41898282+github-actions[bot]@https://github.com"
-          git config --local user.name "github-actions[bot]"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
           git add state.json
-          if git diff --staged --quiet; then
-            echo "No changes to state.json"
-            exit 0
+          if ! git diff --staged --quiet; then
+            git commit -m "chore(ledger): update v9.0 paper forward-test state [skip ci]"
+            git pull --rebase origin main
+            git push origin main
+          else
+            echo "No state.json changes to commit."
           fi
-          git commit -m "chore(state): update forward-test state [skip ci]"
-          for i in 1 2 3; do
-            git pull --rebase origin main && git push origin main && exit 0
-            echo "Push attempt $i failed, retrying in 3s..."
-            sleep 3
-          done
-          exit 1
