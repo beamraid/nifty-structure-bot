@@ -1,5 +1,5 @@
 import datetime
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import pandas as pd
 import numpy as np
 
@@ -10,7 +10,7 @@ def run_stress_tests() -> None:
     print("=== RUNNING v9.0-Hyper-Convexity STRESS & CONTRACT AUDIT ===")
 
     # 1. URL & Baseline Ledger Verification
-    assert bh.SCRIPMASTER_URL.startswith("https://angelbroking.com"), "Invalid SCRIPMASTER_URL"
+    assert "OpenAPIScripMaster.json" in bh.SCRIPMASTER_URL, f"Invalid SCRIPMASTER_URL: {bh.SCRIPMASTER_URL}"
     default_st = {
         "initial_capital": 100000.0,
         "current_capital": 94800.0,
@@ -36,56 +36,58 @@ def run_stress_tests() -> None:
     assert alloc_dd["circuit_breaker"] is True
     assert dd_st["cooldown_sessions_left"] == 2
 
-    # 2. Synthetic Institutional Levels & 3-Engine Signal Tests
-    dates = pd.date_range("2026-11-01", periods=60, freq="B")
-    closes = np.linspace(24100, 24500, 60)
-    df_daily = pd.DataFrame({
-        "timestamp": dates,
-        "open": closes - 30,
-        "high": closes + 60,
-        "low": closes - 60,
-        "close": closes,
-        "volume": np.full(60, 150000.0),
-    })
-    levels = bh.compute_institutional_levels(df_daily)
-    assert levels["poc"] > 0 and levels["avwap"] > 0
+    # 2. Synthetic Institutional Levels & 3-Engine Signal Tests (Mocked to 11:30 AM IST)
+    mock_intraday_dt = datetime.datetime(2026, 12, 11, 11, 30, 0, tzinfo=bh.IST)
+    with patch("bot_helpers.now_ist", return_value=mock_intraday_dt):
+        dates = pd.date_range("2026-09-01", periods=60, freq="B")
+        closes = np.linspace(24100, 24500, 60)
+        df_daily = pd.DataFrame({
+            "timestamp": dates,
+            "open": closes - 30,
+            "high": closes + 60,
+            "low": closes - 60,
+            "close": closes,
+            "volume": np.full(60, 150000.0),
+        })
+        levels = bh.compute_institutional_levels(df_daily)
+        assert levels["poc"] > 0 and levels["avwap"] > 0
 
-    # Test TIER1_SYNC Bullish
-    ctx_sync = {
-        "spot": 24620.0,
-        "prev_close": 24595.0,
-        "session_high": 24625.0,
-        "session_low": 24500.0,
-        "ib_locked": True,
-        "ib_high": 24580.0,
-        "ib_low": 24500.0,
-        "avwap_5m": 24550.0,
-        "ema10_5m": 24570.0,
-        "bnf_ib_high": 52400.0,
-        "bnf_ib_low": 52100.0,
-        "bnf_last": 52510.0,
-        "levels": levels,
-    }
-    sig1 = ngt.evaluate_three_engine_entries(ctx_sync, {"trades_today": 0})
-    assert sig1["engine"] == "TIER1_SYNC" and sig1["size_mult"] == 1.00, f"Unexpected TIER1: {sig1}"
+        # Test TIER1_SYNC Bullish
+        ctx_sync = {
+            "spot": 24620.0,
+            "prev_close": 24595.0,
+            "session_high": 24625.0,
+            "session_low": 24500.0,
+            "ib_locked": True,
+            "ib_high": 24580.0,
+            "ib_low": 24500.0,
+            "avwap_5m": 24550.0,
+            "ema10_5m": 24570.0,
+            "bnf_ib_high": 52400.0,
+            "bnf_ib_low": 52100.0,
+            "bnf_last": 52510.0,
+            "levels": levels,
+        }
+        sig1 = ngt.evaluate_three_engine_entries(ctx_sync, {"trades_today": 0})
+        assert sig1.get("engine") == "TIER1_SYNC" and sig1.get("size_mult") == 1.00, f"Unexpected TIER1: {sig1}"
 
-    # Test TIER2_SOLO Bullish (BNF not broken out)
-    ctx_solo = {**ctx_sync, "bnf_last": 52350.0}
-    sig2 = ngt.evaluate_three_engine_entries(ctx_solo, {"trades_today": 0})
-    assert sig2["engine"] == "TIER2_SOLO" and sig2["size_mult"] == 0.75, f"Unexpected TIER2: {sig2}"
+        # Test TIER2_SOLO Bullish (BNF not broken out)
+        ctx_solo = {**ctx_sync, "bnf_last": 52350.0}
+        sig2 = ngt.evaluate_three_engine_entries(ctx_solo, {"trades_today": 0})
+        assert sig2.get("engine") == "TIER2_SOLO" and sig2.get("size_mult") == 0.75, f"Unexpected TIER2: {sig2}"
 
-    # Test TIER3_SWEEP Bullish (Failed breakdown below IB Low / VAL)
-    sweep_floor = min(24500.0, levels["val"])
-    ctx_sweep = {
-        **ctx_solo,
-        "session_low": sweep_floor - 25.0,
-        "prev_close": sweep_floor - 2.0,
-        "spot": sweep_floor + 8.0,
-        "ema10_5m": sweep_floor + 5.0,
-        "avwap_5m": sweep_floor + 4.0,
-    }
-    sig3 = ngt.evaluate_three_engine_entries(ctx_sweep, {"trades_today": 0})
-    assert sig3["engine"] == "TIER3_SWEEP" and sig3["size_mult"] == 0.65, f"Unexpected TIER3: {sig3}"
+        # Test TIER3_SWEEP Bullish (Failed breakdown below IB Low / VAL)
+        sweep_floor = min(24500.0, levels["val"])
+        ctx_sweep = {
+            **ctx_solo,
+            "session_low": sweep_floor - 25.0,
+            "prev_close": sweep_floor - 2.0,
+            "spot": sweep_floor + 8.0,
+            "ema10_5m": sweep_floor + 5.0,
+            "avwap_5m": sweep_floor + 4.0,
+        }
+        sig3 = ngt.evaluate_three_engine_entries(ctx_sweep, {"trades_today": 0})
+        assert sig3.get("engine") == "TIER3_SWEEP" and sig3.get("size_mult") == 0.65, f"Unexpected TIER3: {sig3}"
 
     # 3. Gamma/Theta Structure Selector & Lotsize=75 Charges
     mock_api = MagicMock()
