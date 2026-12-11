@@ -32,25 +32,23 @@ def log_info(msg: str) -> None:
     stamp = bh.now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
     print(f"[{stamp}] [{VERSION}] {msg}", flush=True)
 
-
 def init_smartapi() -> SmartConnect:
     api_key = os.getenv("ANGEL_API_KEY", "").strip()
     client_code = os.getenv("ANGEL_CLIENT_CODE", "").strip()
-    password = os.getenv("ANGEL_PASSWORD", "").strip()
+    mpin = os.getenv("ANGEL_MPIN", "").strip()
     totp_secret = os.getenv("ANGEL_TOTP_SECRET", "").strip()
 
-    if not all([api_key, client_code, password, totp_secret]):
+    if not all([api_key, client_code, mpin, totp_secret]):
         raise RuntimeError("Missing Angel One SmartAPI environment credentials.")
 
     smart = SmartConnect(api_key=api_key)
     totp_code = pyotp.TOTP(totp_secret).now()
-    session = smart.generateSession(client_code, password, totp_code)
+    session = smart.generateSession(client_code, mpin, totp_code)
     if not session or not session.get("status"):
         raise RuntimeError(f"SmartAPI login failed: {session}")
 
     log_info("SmartAPI session authenticated successfully.")
     return smart
-
 
 def fetch_candles(
     smart: SmartConnect,
