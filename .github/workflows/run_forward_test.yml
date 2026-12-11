@@ -12,13 +12,17 @@ on:
           - run
           - ping
 
+concurrency:
+  group: nifty-forward-test-lock
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
 jobs:
   run-forward-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -56,7 +60,7 @@ jobs:
 
       - name: Commit and push updated state.json
         run: |
-          git config --local user.email "github-actions[bot]@https://github.com"
+          git config --local user.email "41898282+github-actions[bot]@https://github.com"
           git config --local user.name "github-actions[bot]"
           git add state.json
           if git diff --staged --quiet; then
