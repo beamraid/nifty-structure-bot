@@ -27,9 +27,11 @@ EOD_SQUAREOFF_TIME = dt_time(15, 15)
 MARKET_CLOSE_TIME = dt_time(15, 30)
 CAS_SCORECARD_TIME = dt_time(15, 40)
 
+
 def log_info(msg: str) -> None:
     stamp = bh.now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
     print(f"[{stamp}] [{VERSION}] {msg}", flush=True)
+
 
 def init_smartapi() -> SmartConnect:
     api_key = os.getenv("ANGEL_API_KEY", "").strip()
@@ -48,6 +50,7 @@ def init_smartapi() -> SmartConnect:
 
     log_info("SmartAPI session authenticated successfully.")
     return smart
+
 
 def fetch_candles(
     smart: SmartConnect,
@@ -79,6 +82,7 @@ def fetch_candles(
         df[col] = pd.to_numeric(df[col], errors="coerce")
     return df.dropna(subset=["open", "high", "low", "close"]).sort_values("timestamp").reset_index(drop=True)
 
+
 def fetch_spot_ltp(smart: SmartConnect, exchange: str, symbol: str, token: str, fallback: float = 0.0) -> float:
     try:
         time.sleep(0.30)
@@ -90,6 +94,7 @@ def fetch_spot_ltp(smart: SmartConnect, exchange: str, symbol: str, token: str, 
     except Exception as exc:
         log_info(f"LTP warning for {symbol}: {exc}")
     return fallback
+
 
 def build_session_context(df_daily: pd.DataFrame, df_5m: pd.DataFrame, df_bnf_5m: pd.DataFrame) -> dict:
     if df_5m.empty or df_daily.empty:
@@ -252,6 +257,8 @@ def evaluate_three_engine_entries(ctx: dict, state: dict) -> dict:
         "signal": None,
         "reason": f"NO_SETUP (Spot={spot:.1f}, IB=[{ib_low:.1f}-{ib_high:.1f}], AVWAP={avwap:.1f}, POC={poc:.1f})",
     }
+
+
 def fetch_option_ltp(smart: SmartConnect, symbol: str, token: str, fallback: float = 0.0) -> float:
     try:
         time.sleep(0.30)
@@ -263,6 +270,7 @@ def fetch_option_ltp(smart: SmartConnect, symbol: str, token: str, fallback: flo
     except Exception as exc:
         log_info(f"Option LTP fallback triggered for {symbol}: {exc}")
     return fallback
+
 
 def compute_active_mtm(smart: SmartConnect, pos: dict) -> tuple[float, float, float]:
     """
@@ -300,6 +308,7 @@ def compute_active_mtm(smart: SmartConnect, pos: dict) -> tuple[float, float, fl
     risk_basis = max(float(pos.get("risk_budget_inr", 1.0)), float(pos.get("capital_deployed", 1.0)) * 0.25, 1000.0)
     net_pnl_pct = (net_pnl / risk_basis) * 100.0
     return round(gross_pnl, 2), round(total_charges, 2), round(net_pnl_pct, 2)
+
 
 def execute_otm_pyramid_addon(
     smart: SmartConnect,
@@ -350,7 +359,6 @@ def execute_otm_pyramid_addon(
     pos["pyramid_stage"] = stage
     log_info(f"PYRAMID STAGE {stage}: +1 Lot {cand['symbol']} @ Rs {ltp:.2f} (Deployed Rs {pos['capital_deployed']:.2f})")
     return True
-
 def open_convex_position(
     smart: SmartConnect,
     scrip_df: pd.DataFrame,
@@ -424,6 +432,8 @@ def open_convex_position(
     bh.send_telegram_alert(msg)
     log_info(f"Opened {engine} {direction} | {structure['structure_type']} | Deployed Rs {structure['capital_deployed']:.2f}")
     return True
+
+
 def manage_active_position(
     smart: SmartConnect,
     scrip_df: pd.DataFrame,
@@ -529,6 +539,7 @@ def manage_active_position(
     log_info(f"Closed {pos['engine']} | Net PnL Rs {net_pnl_inr:+.2f} | {exit_reason}")
     return True
 
+
 def run_post_market_reports(state: dict) -> None:
     """
     03:40 PM IST SEBI CAS Daily Scorecard + Friday Gemini Quant Audit.
@@ -574,6 +585,7 @@ def run_post_market_reports(state: dict) -> None:
             state["last_weekly_audit_date"] = today_str
             log_info("Friday Gemini Quant Audit dispatched.")
 
+
 def run_agent() -> None:
     start_ts = time.monotonic()
     last_telemetry_ts = 0.0
@@ -590,9 +602,15 @@ def run_agent() -> None:
         if int(state.get("cooldown_sessions_left", 0)) > 0:
             state["cooldown_sessions_left"] = max(0, int(state["cooldown_sessions_left"]) - 1)
         bh.save_state(state)
-
     if now_dt.weekday() >= 5:
         log_info("Weekend detected. Skipping live session.")
+        return
+
+    # Pre-login post-market gate (> 15:30 IST): dispatches CAS Scorecard & Friday Audit immediately
+    if now_dt.time() > MARKET_CLOSE_TIME:
+        run_post_market_reports(state)
+        bh.save_state(state)
+        log_info("Post-market window (> 15:30 IST). Cron worker exiting cleanly.")
         return
 
     smart = init_smartapi()
@@ -643,5 +661,7 @@ def run_agent() -> None:
     bh.save_state(state)
     log_info(f"480.0s cron cycle completed cleanly. Capital=Rs {state['current_capital']:,.2f}")
 
+
 if __name__ == "__main__":
     run_agent()
+
