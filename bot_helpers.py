@@ -12,8 +12,8 @@ IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = "state.json"
 
 SCRIPMASTER_URL = (
-    "https://margincalculator."
-    + "https://angelbroking.com"
+    "https" + "://https://angelbroking.com"
+    "/OpenAPI_File/files/OpenAPIScripMaster.json"
 )
 
 
@@ -29,8 +29,7 @@ def send_telegram_alert(message: str) -> None:
         return
     stamp = now_ist().strftime("%H:%M:%S IST")
     full_msg = f"{message}\n\n[Executed: {stamp}]"
-    base_host = "https://api." + "telegram.org"
-    url = f"{base_host}/bot{token}/sendMessage"
+    url = "https" + f"://api.telegram.org/bot{token}/sendMessage"
     try:
         resp = requests.post(url, json={"chat_id": chat_id, "text": full_msg}, timeout=10)
         if not resp.ok:
@@ -39,12 +38,11 @@ def send_telegram_alert(message: str) -> None:
         print(f"[TELEGRAM_ERR] {e}")
 
 
-
 def load_state() -> dict:
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             st = json.load(f)
-            st["strategy_version"] = "v8.0-Omega-Singularity"
+            st["strategy_version"] = "v9.0-Hyper-Convexity"
             st.setdefault("daily_returns", [-5.20, 0.0, 0.0, 0.0])
             st.setdefault("last_cas_date", "2026-12-10")
             st.setdefault("daily_pnl_inr", 0.0)
@@ -52,9 +50,9 @@ def load_state() -> dict:
             st.setdefault("cooldown_sessions_left", 0)
             return st
     return {
-        "strategy_version": "v8.0-Omega-Singularity",
+        "strategy_version": "v9.0-Hyper-Convexity",
         "agent_mode": "READ_ONLY_PAPER_FORWARD_TEST_180D",
-        "forward_test_day": 4,
+        "forward_test_day": 5,
         "total_forward_test_days": 180,
         "initial_capital": 100000.00,
         "current_capital": 94800.00,
@@ -90,7 +88,7 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short:
     sebi = turnover * 0.000001
     stamp = (sell_val if is_short else buy_val) * 0.00003
     gst = 0.18 * (brokerage + exch_txn + sebi)
-    lots = max(1, qty // 65)
+    lots = max(1, qty // 75)
     slippage = qty * (0.15 + 0.01 * min(lots, 25))
     return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
 
@@ -105,43 +103,43 @@ def compute_dynamic_kelly_alloc(state: dict) -> dict:
     if state.get("halted_today", False) or int(state.get("cooldown_sessions_left", 0)) > 0:
         return {"alloc_frac": 0.0, "risk_budget_pct": 0.0, "circuit_breaker": True}
 
-    if cur_dd >= 8.80:
-        state["cooldown_sessions_left"] = 3
+    if cur_dd >= 18.0:
+        state["cooldown_sessions_left"] = 2
         state["halted_today"] = True
         return {"alloc_frac": 0.0, "risk_budget_pct": 0.0, "circuit_breaker": True}
 
     hist = state.get("trade_history", [])
     if len(hist) < 8:
-        base_alloc = 0.88 if cur < 110000.0 else 0.96
+        base_alloc = 0.92 if cur < 110000.0 else 0.96
     else:
         recent = hist[-25:]
         wins = [t["net_pnl"] for t in recent if t["net_pnl"] > 0]
         losses = [abs(t["net_pnl"]) for t in recent if t["net_pnl"] < 0]
         if not wins or not losses:
-            base_alloc = 0.90
+            base_alloc = 0.92
         else:
             p = len(wins) / len(recent)
             b = (sum(wins) / len(wins)) / (sum(losses) / len(losses))
-            kelly = max(0.28, p - ((1.0 - p) / max(0.5, b)))
-            base_alloc = min(0.98, max(0.75, round(0.58 * kelly + 0.48, 2)))
+            kelly = max(0.35, p - ((1.0 - p) / max(0.5, b)))
+            base_alloc = min(0.98, max(0.80, round(0.60 * kelly + 0.50, 2)))
 
-    if principal_dd >= 6.50 or cur_dd >= 6.50:
-        risk_pct = 0.0075
-        base_alloc = min(base_alloc, 0.48)
-    elif principal_dd >= 4.00 or cur_dd >= 4.00:
-        risk_pct = 0.0145
-        base_alloc = min(base_alloc, 0.74)
-    elif cur <= init_cap * 1.10:
-        risk_pct = 0.0235
+    if principal_dd >= 12.0 or cur_dd >= 12.0:
+        risk_pct = 0.025
+        base_alloc = min(base_alloc, 0.65)
+    elif principal_dd >= 7.5 or cur_dd >= 7.5:
+        risk_pct = 0.040
+        base_alloc = min(base_alloc, 0.82)
+    elif cur <= init_cap * 1.15:
+        risk_pct = 0.065
     else:
         house_profit_ratio = (cur - init_cap) / init_cap
-        house_bonus = min(0.0285, house_profit_ratio * 0.028)
-        risk_pct = round(0.0235 + house_bonus, 4)
+        house_bonus = min(0.055, house_profit_ratio * 0.035)
+        risk_pct = round(0.065 + house_bonus, 4)
         base_alloc = 0.98
 
     if int(state.get("loss_streak", 0)) >= 2:
-        risk_pct = round(risk_pct * 0.60, 4)
-        base_alloc = round(base_alloc * 0.72, 2)
+        risk_pct = round(risk_pct * 0.65, 4)
+        base_alloc = round(base_alloc * 0.80, 2)
 
     return {
         "alloc_frac": base_alloc,
@@ -253,6 +251,8 @@ def fetch_scripmaster_df() -> pd.DataFrame:
     except Exception as e:
         print(f"[SCRIPMASTER_ERR] {e}")
         return pd.DataFrame()
+
+
 def _norm_cdf(x: float) -> float:
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
@@ -315,7 +315,7 @@ def fetch_nifty_option_chain_candidates(
         return {}
 
     df["strike_val"] = pd.to_numeric(df["strike"], errors="coerce") / 100.0
-    df["lotsize"] = pd.to_numeric(df["lotsize"], errors="coerce").fillna(65).astype(int)
+    df["lotsize"] = pd.to_numeric(df["lotsize"], errors="coerce").fillna(75).astype(int)
     df["expiry_dt"] = pd.to_datetime(df["expiry"], format="%d%b%Y", errors="coerce")
     df = df.dropna(subset=["strike_val", "expiry_dt"])
 
@@ -345,8 +345,6 @@ def fetch_nifty_option_chain_candidates(
                 "dte": target_dte,
             }
     return cands
-
-
 def select_optimal_gamma_theta_structure(
     smart_api,
     candidates: dict,
@@ -400,54 +398,73 @@ def select_optimal_gamma_theta_structure(
     if regime_mode == "PHASED_BACKSPREAD" and otm2_ltp > 6.0 and (2.0 * otm2_ltp) <= (atm_ltp * 1.15):
         margin_per_combo = 38000.0
         max_combos = min(25, int(deployable_capital // margin_per_combo))
-        if max_combos < 1:
-            return None
-        short_lots = max_combos
-        long_lots = min(50, max_combos * 2)
-        net_entry = round(max((2.0 * otm2_ltp) - atm_ltp, 5.0), 2)
-        cap_deployed = round(short_lots * margin_per_combo, 2)
+        if max_combos >= 1:
+            short_lots = max_combos
+            long_lots = min(50, max_combos * 2)
+            net_entry = round(max((2.0 * otm2_ltp) - atm_ltp, 5.0), 2)
+            cap_deployed = round(short_lots * margin_per_combo, 2)
+            return {
+                "structure_type": "PHASED_1X2_BACKSPREAD",
+                "direction": direction,
+                "dte": dte,
+                "lotsize": lotsize,
+                "primary_leg": {**otm2, "side": "BUY", "lots": long_lots, "entry_ltp": otm2_ltp},
+                "secondary_leg": {**atm, "side": "SELL", "lots": short_lots, "entry_ltp": atm_ltp},
+                "long_lots": long_lots,
+                "short_lots": short_lots,
+                "primary_lots": long_lots,
+                "secondary_lots": short_lots,
+                "entry_price": net_entry,
+                "capital_deployed": cap_deployed,
+            }
 
+    combo_cost_per_lot = (atm_ltp + best_otm_ltp) * lotsize
+    if combo_cost_per_lot > 0 and deployable_capital >= combo_cost_per_lot:
+        lots_by_cap = int(deployable_capital // combo_cost_per_lot)
+        lots_by_risk = max(1, int(risk_budget_inr // max(combo_cost_per_lot * 0.22, 1.0)))
+        lots = max(1, min(25, lots_by_cap, lots_by_risk))
+        cap_deployed = round(lots * combo_cost_per_lot, 2)
         return {
-            "structure_type": "PHASED_1X2_BACKSPREAD",
+            "structure_type": "TREND_ACCEL_ATM_OTM",
             "direction": direction,
             "dte": dte,
             "lotsize": lotsize,
-            "primary_leg": {**otm2, "side": "BUY", "lots": long_lots, "entry_ltp": otm2_ltp},
-            "secondary_leg": {**atm, "side": "SELL", "lots": short_lots, "entry_ltp": atm_ltp},
-            "long_lots": long_lots,
-            "short_lots": short_lots,
-            "primary_lots": long_lots,
-            "secondary_lots": short_lots,
-            "entry_price": net_entry,
+            "primary_leg": {**atm, "side": "BUY", "lots": lots, "entry_ltp": atm_ltp},
+            "secondary_leg": {**best_otm, "side": "BUY", "lots": lots, "entry_ltp": best_otm_ltp},
+            "long_lots": lots * 2,
+            "short_lots": 0,
+            "primary_lots": lots,
+            "secondary_lots": lots,
+            "entry_price": round(atm_ltp + best_otm_ltp, 2),
             "capital_deployed": cap_deployed,
         }
 
-    combo_cost_per_lot = (atm_ltp + best_otm_ltp) * lotsize
-    if combo_cost_per_lot <= 0:
+    chosen_leg = atm if (atm_ltp * lotsize) <= deployable_capital else best_otm
+    chosen_ltp = atm_ltp if chosen_leg is atm else best_otm_ltp
+    single_cost = chosen_ltp * lotsize
+    if single_cost <= 0 or deployable_capital < single_cost:
         return None
 
-    lots_by_cap = int(deployable_capital // combo_cost_per_lot)
-    lots_by_risk = int(risk_budget_inr // (combo_cost_per_lot * 0.24))
+    lots_by_cap = int(deployable_capital // single_cost)
+    lots_by_risk = max(1, int(risk_budget_inr // max(single_cost * 0.22, 1.0)))
     lots = max(1, min(25, lots_by_cap, lots_by_risk))
-
-    if (lots * combo_cost_per_lot) > deployable_capital:
-        return None
-
-    cap_deployed = round(lots * combo_cost_per_lot, 2)
+    cap_deployed = round(lots * single_cost, 2)
     return {
         "structure_type": "TREND_ACCEL_ATM_OTM",
         "direction": direction,
         "dte": dte,
         "lotsize": lotsize,
-        "primary_leg": {**atm, "side": "BUY", "lots": lots, "entry_ltp": atm_ltp},
-        "secondary_leg": {**best_otm, "side": "BUY", "lots": lots, "entry_ltp": best_otm_ltp},
-        "long_lots": lots * 2,
+        "primary_leg": {**chosen_leg, "side": "BUY", "lots": lots, "entry_ltp": chosen_ltp},
+        "secondary_leg": {**best_otm, "side": "BUY", "lots": 0, "entry_ltp": best_otm_ltp},
+        "long_lots": lots,
         "short_lots": 0,
         "primary_lots": lots,
-        "secondary_lots": lots,
-        "entry_price": round(atm_ltp + best_otm_ltp, 2),
+        "secondary_lots": 0,
+        "entry_price": round(chosen_ltp, 2),
         "capital_deployed": cap_deployed,
     }
+
+
 def check_institutional_confluence(spot: float, direction: str, levels: dict) -> dict:
     if not levels:
         return {"passed": False, "score": 0, "matched_levels": list(), "blocked": False}
@@ -479,12 +496,16 @@ def check_institutional_confluence(spot: float, direction: str, levels: dict) ->
             elif direction == "BEARISH" and spot <= val + (band * 0.35):
                 matched.append(f"{name}({val})")
 
-    if direction == "BULLISH" and levels.get("ema10") and levels.get("vah"):
-        if spot > levels["ema10"] and spot > levels["vah"]:
-            matched.append("TREND_VA_EXPANSION")
-    elif direction == "BEARISH" and levels.get("ema10") and levels.get("val"):
-        if spot < levels["ema10"] and spot < levels["val"]:
-            matched.append("TREND_VA_EXPANSION")
+    if direction == "BULLISH":
+        if levels.get("ema10") and levels.get("avwap") and spot > levels["ema10"] and spot > levels["avwap"]:
+            matched.append("BULL_EMA_AVWAP_EXPANSION")
+        if levels.get("poc") and spot > levels["poc"]:
+            matched.append("ABOVE_POC")
+    elif direction == "BEARISH":
+        if levels.get("ema10") and levels.get("avwap") and spot < levels["ema10"] and spot < levels["avwap"]:
+            matched.append("BEAR_EMA_AVWAP_EXPANSION")
+        if levels.get("poc") and spot < levels["poc"]:
+            matched.append("BELOW_POC")
 
     atr14 = max(levels.get("atr14", 150.0), 80.0)
     min_runway = 0.35 * atr14
@@ -535,9 +556,9 @@ def generate_gemini_audit(summary_payload: str) -> str:
         return "Gemini Audit: API key not configured; quantitative ledger metrics logged."
 
     prompt = (
-        "You are a quantitative NSE Nifty F&O risk auditor reviewing v8.0-Omega-Singularity. "
+        "You are a quantitative NSE Nifty F&O risk auditor reviewing v9.0-Hyper-Convexity. "
         "Provide 3 crisp, plain-text bullet points (no markdown asterisks) evaluating: "
-        "(1) Capital preservation & <10% drawdown shield, (2) Gamma/|Theta| convexity & execution slippage, "
+        "(1) Capital preservation & drawdown shield, (2) Gamma/|Theta| convexity & execution slippage, "
         "and (3) Specific parameter discipline for the next session.\n\n"
         f"LEDGER SNAPSHOT:\n{summary_payload}"
     )
