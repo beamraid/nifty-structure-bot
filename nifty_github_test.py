@@ -1,4 +1,5 @@
 import os
+import math
 import traceback
 from datetime import timedelta
 import pandas as pd
@@ -117,7 +118,6 @@ def evaluate_v9_entry_signal(
     b_close = float(bnf_15m["close"].iloc[-1])
     b_ema10 = float(bnf_15m["close"].ewm(span=10, adjust=False).mean().iloc[-1])
 
-    # Intraday Initial Balance (first 4 x 15m bars of today)
     today_str = now_ist().strftime("%Y-%m-%d")
     today_bars = nifty_15m[nifty_15m["timestamp"].astype(str).str.startswith(today_str)]
     ib_bars = today_bars.head(4) if len(today_bars) >= 4 else nifty_15m.tail(4)
@@ -184,6 +184,7 @@ def evaluate_v9_entry_signal(
         }
 
     return None
+
 # ==============================================================================
 # MULTI-LEG GAMMA/THETA ENTRY, TWO-STAGE PYRAMIDING & VIX-ADAPTIVE EXITS
 # ==============================================================================
@@ -279,12 +280,10 @@ def close_v9_position(state: dict, exit_price: float, reason: str, spot: float) 
     if not pos:
         return state
 
-        lotsize = int(pos.get("lotsize", DEFAULT_LOT_SIZE))
+    lotsize = int(pos.get("lotsize", DEFAULT_LOT_SIZE))
     p_lots = int(pos.get("primary_lots", 1))
-    s_lots = int(pos.get("secondary_lots", 0))
-    total_qty = (p_lots + s_lots) * lotsize
-
     entry_price = float(pos["entry_price"])
+
     unit_lots = max(1, int(pos.get("short_lots", 0)) if pos["structure_type"] == "PHASED_1X2_BACKSPREAD" else p_lots)
     unit_qty = unit_lots * lotsize
 
@@ -292,7 +291,7 @@ def close_v9_position(state: dict, exit_price: float, reason: str, spot: float) 
     charges = compute_fno_charges(
         buy_price=entry_price,
         sell_price=exit_price,
-        qty=total_qty,
+        qty=unit_qty,
         is_short=(pos["structure_type"] == "PHASED_1X2_BACKSPREAD"),
     )
     net_pnl = round(gross_pnl - charges, 2)
@@ -366,8 +365,7 @@ def manage_v9_position(state: dict, smart_api: SmartConnect, spot: float, vix: f
     # 2. Two-Stage Convexity Pyramiding (+18% Stage 1, +45% Stage 2) before 14:45 IST
     before_cutoff = (ist_now.hour < 14) or (ist_now.hour == 14 and ist_now.minute < 45)
     if before_cutoff and pos["structure_type"] == "TREND_ACCEL_ATM_OTM":
-            
-            if pos.get("pyramid_stage", 0) == 0 and gain_pct >= 0.18:
+        if pos.get("pyramid_stage", 0) == 0 and gain_pct >= 0.18:
             add_p = max(1, int(math.floor(pos["initial_primary_lots"] * 0.50)))
             add_s = add_p if pos["initial_secondary_lots"] > 0 else 0
             old_u = pos["primary_lots"]
@@ -408,11 +406,6 @@ def manage_v9_position(state: dict, smart_api: SmartConnect, spot: float, vix: f
 
     if cur_spread <= float(pos["sl_price"]):
         reason = "Trailing Profit Stop Hit" if float(pos["sl_price"]) >= float(pos["entry_price"]) else "Hard Stop-Loss Hit"
-        return close_v9_position(state, cur_spread, reason, spot)
-
-    state["active_position"] = pos
-    return state
-
 # ==============================================================================
 # SEBI CAS DAILY SCORECARD, WEEKLY GEMINI AUDIT & MAIN LOOP
 # ==============================================================================
@@ -559,4 +552,3 @@ if __name__ == "__main__":
         print(err_trace)
         send_telegram_alert(f"BOT RUNTIME ERROR [{STRATEGY_VERSION}]\n{exc}")
         raise
-
