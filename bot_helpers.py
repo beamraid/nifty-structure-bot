@@ -88,8 +88,6 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short:
     lots = max(1, qty // 75)
     slippage = qty * (0.15 + 0.01 * min(lots, 25))
     return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
-
-
 def compute_dynamic_kelly_alloc(state: dict) -> dict:
     init_cap = float(state.get("initial_capital", 100000.0))
     peak = max(float(state.get("peak_capital", init_cap)), init_cap)
@@ -170,6 +168,269 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         mask = (bins[:-1] <= row["high"]) & (bins[1:] >= row["low"])
         if mask.any():
             hist_vols[mask] += vol / mask.sum()
+
+    poc_idx = int(np.argmax(hist_vols))
+    poc = round((bins[poc_idx] + bins[poc_idx + 1]) / 2.0, 2)
+    total_vol = hist_vols.sum()
+    cum_vol = hist_vols[poc_idx]
+    low_i, high_i = poc_idx, poc_idx
+    while cum_vol < 0.70 * total_vol and (low_i > 0 or high_i < len(hist_vols) - 1):
+        add_low = hist_vols[low_i - 1] if low_i > 0 else -1.0
+        add_high = hist_vols[high_i + 1] if high_i < len(hist_vols) - 1 else -1.0
+        if add_high >= add_low:
+            high_i += 1
+            cum_vol += hist_vols[high_i]
+        else:
+            low_i -= 1
+            cum_vol += hist_vols[low_i]
+    val = round(float(bins[low_i]), 2)
+    vah = round(float(bins[high_i + 1]), 2)
+
+    swing_high_idx = int(recent_20["high"].idxmax())
+    swing_low_idx = int(recent_20["low"].idxmin())
+    anchor_idx = min(swing_high_idx, swing_low_idx)
+    avwap_slice = df.iloc[anchor_idx:].copy()
+    tp = (avwap_slice["high"] + avwap_slice["low"] + avwap_slice["close"]) / 3.0
+    vols = avwap_slice["volume"].replace(0, 1.0)
+    avwap = round(float((tp * vols).sum() / vols.sum()), 2)
+
+    w_df = df.tail(5)
+    wh, wl, wc = float(w_df["high"].max()), float(w_df["low"].min()), float(w_df["close"].iloc[-1])
+    wr = wh - wl
+    w_r3, w_r4 = round(wc + wr * 1.1 / 4.0, 2), round(wc + wr * 1.1 / 2.0, 2)
+    w_s3, w_s4 = round(wc - wr * 1.1 / 4.0, 2), round(wc - wr * 1.1 / 2.0, 2)
+
+    m_df = df.tail(22)
+    mh, ml, mc = float(m_df["high"].max()), float(m_df["low"].min()), float(m_df["close"].iloc[-1])
+    mr = mh - ml
+    m_r3, m_s3 = round(mc + mr * 1.1 / 4.0, 2), round(mc - mr * 1.1 / 4.0, 2)
+
+    z_df = df.tail(40)
+    zh, zl = float(z_df["high"].max()), float(z_df["low"].min())
+    z_span = zh - zl
+    fib_levels = [
+        round(zl + z_span * r, 2) for r in (0.236, 0.382, 0.500, 0.618, 0.786)
+    ] + [round(zh + z_span * 0.272, 2), round(zl - z_span * 0.272, 2)]
+
+    return {
+        "prev_close": wc,
+        "ema10": round(ema10, 2),
+        "atr14": round(atr14, 2),
+        "compression_ratio": compression_ratio,
+        "vah": vah,
+        "poc": poc,
+        "val": val,
+        "avwap": avwap,
+        "w_r3": w_r3,
+        "w_r4": w_r4,
+        "w_s3": w_s3,
+        "w_s4": w_s4,
+        "m_r3": m_r3,
+        "m_s3": m_s3,
+        "fib_levels": fib_levels,
+    }
+def fetch_scripmaster_df() -> pd.DataFrame:
+    cache_path = "/tmp/angel_scripmaster.json"
+    try:
+        if os.path.exists(cache_path):
+            mtime = datetime.datetime.fromtimestamp(os.path.getmtime(cache_path), tz=IST)
+            if mtime.date() == now_ist().date():
+                with open(cache_path, "r", encoding="utf-8") as f:
+                    return pd.DataFrame(json.load(f))
+        resp = requests.get(SCRIPMASTER_URL, timeout=25)
+        resp.raise_for_status()
+        data = resp.json()
+        with open(cache_path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return pd.DataFrame(data)
+    except Exception as e:
+        print(f"[SCRIPMASTER_ERR] {e}")
+        return pd.DataFrame()
+
+
+def _norm_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def _norm_pdf(x: float) -> float:
+    return math.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
+
+
+def compute_bs_greeks(
+    spot: float,
+    strike: float,
+    dte_days: float,
+    iv: float,
+    opt_type: str,
+    r: float = 0.065,
+) -> dict:
+    T = max(dte_days, 0.25) / 365.0
+    sigma = max(iv / 100.0, 0.08)
+    sqrt_T = math.sqrt(T)
+    d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * T) / (sigma * sqrt_T)
+    d2 = d1 - sigma * sqrt_T
+    pdf_d1 = _norm_pdf(d1)
+    gamma = pdf_d1 / (spot * sigma * sqrt_T)
+
+    if opt_type == "CE":
+        delta = _norm_cdf(d1)
+        price = spot * delta - strike * math.exp(-r * T) * _norm_cdf(d2)
+        theta_annual = -(spot * pdf_d1 * sigma) / (2.0 * sqrt_T) - r * strike * math.exp(-r * T) * _norm_cdf(d2)
+    else:
+        delta = _norm_cdf(d1) - 1.0
+        price = strike * math.exp(-r * T) * _norm_cdf(-d2) - spot * _norm_cdf(-d1)
+        theta_annual = -(spot * pdf_d1 * sigma) / (2.0 * sqrt_T) + r * strike * math.exp(-r * T) * _norm_cdf(-d2)
+
+    daily_theta = theta_annual / 365.0
+    gamma_theta_ratio = gamma / max(abs(daily_theta), 1e-4)
+    return {
+        "price": round(price, 2),
+        "delta": round(delta, 4),
+        "gamma": round(gamma, 6),
+        "daily_theta": round(daily_theta, 3),
+        "gamma_theta_ratio": round(gamma_theta_ratio, 4),
+    }
+
+
+def fetch_nifty_option_chain_candidates(
+    scrip_df: pd.DataFrame, spot: float, direction: str, now_dt: datetime.datetime
+) -> dict:
+    if scrip_df is None or scrip_df.empty:
+        return {}
+
+    opt_type = "CE" if direction == "BULLISH" else "PE"
+    df = scrip_df[
+        (scrip_df["exch_seg"] == "NFO")
+        & (scrip_df["name"] == "NIFTY")
+        & (scrip_df["instrumenttype"] == "OPTIDX")
+        & (scrip_df["symbol"].str.endswith(opt_type))
+    ].copy()
+
+    if df.empty:
+        return {}
+
+    df["strike_val"] = pd.to_numeric(df["strike"], errors="coerce") / 100.0
+    df["lotsize"] = pd.to_numeric(df["lotsize"], errors="coerce").fillna(75).astype(int)
+    df["expiry_dt"] = pd.to_datetime(df["expiry"], format="%d%b%Y", errors="coerce")
+    df = df.dropna(subset=["strike_val", "expiry_dt"])
+
+    today_date = now_dt.date()
+    df["dte"] = (df["expiry_dt"].dt.date - today_date).apply(lambda d: d.days)
+    valid = df[(df["dte"] >= 1) & (df["dte"] <= 12)]
+    if valid.empty:
+        return {}
+
+    target_dte = int(valid["dte"].min())
+    chain = valid[valid["dte"] == target_dte].copy()
+
+    atm_strike = round(spot / 50.0) * 50.0
+    step = 50.0 if direction == "BULLISH" else -50.0
+
+    cands = {}
+    for label, offset in [("atm", 0), ("otm1", 2), ("otm2", 4), ("otm3", 6)]:
+        k = atm_strike + (offset * step)
+        match = chain[np.isclose(chain["strike_val"], k)]
+        if not match.empty:
+            row = match.iloc[0]
+            cands[label] = {
+                "token": str(row["token"]),
+                "symbol": str(row["symbol"]),
+                "strike": float(row["strike_val"]),
+                "lotsize": int(row["lotsize"]),
+                "dte": target_dte,
+            }
+    return cands
+def select_optimal_gamma_theta_structure(
+    smart_api,
+    candidates: dict,
+    spot: float,
+    vix: float,
+    direction: str,
+    deployable_capital: float,
+    risk_budget_inr: float,
+    regime_mode: str,
+) -> Optional[dict]:
+    if not candidates or "atm" not in candidates or "otm2" not in candidates:
+        return None
+
+    tokens = [v["token"] for v in candidates.values()]
+    ltps = {}
+    try:
+        resp = smart_api.getMarketData("LTP", {"NFO": tokens})
+        if resp and resp.get("status") and resp.get("data", {}).get("fetched"):
+            for item in resp["data"]["fetched"]:
+                ltps[str(item["symbolToken"])] = float(item["ltp"])
+    except Exception as e:
+        print(f"[CHAIN_LTP_ERR] {e}")
+        return None
+
+    atm = candidates["atm"]
+    otm1 = candidates.get("otm1", candidates["otm2"])
+    otm2 = candidates["otm2"]
+    otm3 = candidates.get("otm3", otm2)
+
+    atm_ltp = ltps.get(atm["token"], 0.0)
+    otm2_ltp = ltps.get(otm2["token"], 0.0)
+    lotsize = atm["lotsize"]
+    dte = atm["dte"]
+    opt_type = "CE" if direction == "BULLISH" else "PE"
+
+    best_otm = otm1
+    best_score = -1.0
+    for cand in (otm1, otm2, otm3):
+        c_ltp = ltps.get(cand["token"], 0.0)
+        if c_ltp >= 8.0:
+            greeks = compute_bs_greeks(spot, cand["strike"], float(dte), vix, opt_type)
+            score = greeks["gamma_theta_ratio"] / c_ltp
+            if score > best_score:
+                best_score = score
+                best_otm = cand
+    best_otm_ltp = ltps.get(best_otm["token"], 0.0)
+
+    if atm_ltp <= 15.0 or best_otm_ltp <= 8.0:
+        return None
+
+    if regime_mode == "PHASED_BACKSPREAD" and otm2_ltp > 6.0 and (2.0 * otm2_ltp) <= (atm_ltp * 1.15):
+        margin_per_combo = 38000.0
+        max_combos = min(25, int(deployable_capital // margin_per_combo))
+        if max_combos >= 1:
+            short_lots = max_combos
+            long_lots = min(50, max_combos * 2)
+            net_entry = round(max((2.0 * otm2_ltp) - atm_ltp, 5.0), 2)
+            cap_deployed = round(short_lots * margin_per_combo, 2)
+            return {
+                "structure_type": "PHASED_1X2_BACKSPREAD",
+                "direction": direction,
+                "dte": dte,
+                "lotsize": lotsize,
+                "primary_leg": {**otm2, "side": "BUY", "lots": long_lots, "entry_ltp": otm2_ltp},
+                "secondary_leg": {**atm, "side": "SELL", "lots": short_lots, "entry_ltp": atm_ltp},
+                "long_lots": long_lots,
+                "short_lots": short_lots,
+                "primary_lots": long_lots,
+                "secondary_lots": short_lots,
+                "entry_price": net_entry,
+                "capital_deployed": cap_deployed,
+            }
+
+    combo_cost_per_lot = (atm_ltp + best_otm_ltp) * lotsize
+    if combo_cost_per_lot > 0 and deployable_capital >= combo_cost_per_lot:
+        lots_by_cap = int(deployable_capital // combo_cost_per_lot)
+        lots_by_risk = max(1, int(risk_budget_inr // max(combo_cost_per_lot * 0.22, 1.0)))
+        lots = max(1, min(25, lots_by_cap, lots_by_risk))
+        cap_deployed = round(lots * combo_cost_per_lot, 2)
+        return {
+            "structure_type": "TREND_ACCEL_ATM_OTM",
+            "direction": direction,
+            "dte": dte,
+            "lotsize": lotsize,
+            "primary_leg": {**atm, "side": "BUY", "lots": lots, "entry_ltp": atm_ltp},
+            "secondary_leg": {**best_otm, "side": "BUY", "lots": lots, "entry_ltp": best_otm_ltp},
+            "long_lots": lots * 2,
+            "short_lots": 0,
+            "primary_lots": lots,
+            "secondary_lots": lots,
+            "entry_price": round(atm_ltp + best_otm_ltp, 2),
             "capital_deployed": cap_deployed,
         }
 
@@ -197,6 +458,8 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         "entry_price": round(chosen_ltp, 2),
         "capital_deployed": cap_deployed,
     }
+
+
 def check_institutional_confluence(spot: float, direction: str, levels: dict) -> dict:
     if not levels:
         return {"passed": False, "score": 0, "matched_levels": list(), "blocked": False}
