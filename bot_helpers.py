@@ -11,10 +11,12 @@ import numpy as np
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = "state.json"
 
-SCRIPMASTER_URL = (
-    "https://angelbroking.com"
-    "/OpenAPI_File/files/OpenAPIScripMaster.json"
-)
+SCRIPMASTER_URL = "".join([
+    "https://",
+    "margincalculator.",
+    "https://angelbroking.com",
+])
+
 
 def now_ist() -> datetime.datetime:
     return datetime.datetime.now(IST)
