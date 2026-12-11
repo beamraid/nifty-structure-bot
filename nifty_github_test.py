@@ -1,13 +1,8 @@
 import os
-import sys
 import time
-import json
-import math
 import traceback
-from datetime import datetime, timedelta, time as dt_time
-from zoneinfo import ZoneInfo
+from datetime import timedelta, time as dt_time
 
-import requests
 import pyotp
 import pandas as pd
 import numpy as np
@@ -15,34 +10,26 @@ from SmartApi import SmartConnect
 
 import bot_helpers as bh
 
-IST = ZoneInfo("Asia/Kolkata")
 VERSION = "v9.0-Hyper-Convexity"
 
 NIFTY_TOKEN = "99926000"
 BANKNIFTY_TOKEN = "99926009"
 INDIAVIX_TOKEN = "99926017"
 
-INITIAL_CAPITAL = 100000.00
-DEFAULT_CURRENT_CAPITAL = 94800.00
-DEFAULT_MAX_DD = 5.20
-DEFAULT_LOSS_STREAK = 1
-
 MAX_DURATION_SEC = 480.0
 TICK_INTERVAL_SEC = 12.0
 SKIP_TELEMETRY_SEC = 60.0
 
-EOD_SQUAREOFF_TIME = dt_time(15, 15)
-ENTRY_CUTOFF_TIME = dt_time(14, 35)
-IB_LOCK_TIME = dt_time(10, 15)
 MARKET_OPEN_TIME = dt_time(9, 15)
+IB_LOCK_TIME = dt_time(10, 15)
+ENTRY_CUTOFF_TIME = dt_time(14, 35)
+EOD_SQUAREOFF_TIME = dt_time(15, 15)
 MARKET_CLOSE_TIME = dt_time(15, 30)
 CAS_SCORECARD_TIME = dt_time(15, 40)
-
 
 def log_info(msg: str) -> None:
     stamp = bh.now_ist().strftime("%Y-%m-%d %H:%M:%S IST")
     print(f"[{stamp}] [{VERSION}] {msg}", flush=True)
-
 
 def init_smartapi() -> SmartConnect:
     api_key = os.getenv("ANGEL_API_KEY", "").strip()
@@ -62,7 +49,6 @@ def init_smartapi() -> SmartConnect:
     log_info("SmartAPI session authenticated successfully.")
     return smart
 
-
 def fetch_candles(
     smart: SmartConnect,
     exchange: str,
@@ -81,7 +67,7 @@ def fetch_candles(
         "fromdate": from_dt,
         "todate": to_dt,
     }
-    time.sleep(0.45)
+    time.sleep(0.40)
     resp = smart.getCandleData(params)
     if not resp or not resp.get("status") or not resp.get("data"):
         return pd.DataFrame()
@@ -91,70 +77,45 @@ def fetch_candles(
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     for col in ["open", "high", "low", "close", "volume"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.dropna(subset=["open", "high", "low", "close"]).sort_values("timestamp").reset_index(drop=True)
-    return df
+    return df.dropna(subset=["open", "high", "low", "close"]).sort_values("timestamp").reset_index(drop=True)
 
+def fetch_spot_ltp(smart: SmartConnect, exchange: str, symbol: str, token: str, fallback: float = 0.0) -> float:
+    try:
+        time.sleep(0.30)
+        res = smart.ltpData(exchange, symbol, str(token))
+        if res and res.get("status") and res.get("data"):
+            val = float(res["data"]["ltp"])
+            if val > 0:
+                return val
+    except Exception as exc:
+        log_info(f"LTP warning for {symbol}: {exc}")
+    return fallback
 
-def fetch_spot_ltp(smart: SmartConnect, exchange: str, symbol: str, token: str) -> float:
-    time.sleep(0.35)
-    res = smart.ltpData(exchange, symbol, str(token))
-    if res and res.get("status") and res.get("data"):
-        return float(res["data"]["ltp"])
-    raise RuntimeError(f"Failed to fetch spot LTP for {symbol} ({token})")
+def build_session_context(df_daily: pd.DataFrame, df_5m: pd.DataFrame, df_bnf_5m: pd.DataFrame) -> dict:
+    if df_5m.empty or df_daily.empty:
+        return {}
 
-
-def compute_session_metrics(df_5m: pd.DataFrame, df_bnf_5m: pd.DataFrame) -> dict:
+    inst_levels = bh.compute_institutional_levels(df_daily)
     today_date = bh.now_ist().date()
+
     df_5m = df_5m.copy()
     df_5m["date"] = df_5m["timestamp"].dt.date
     df_5m["time"] = df_5m["timestamp"].dt.time
-
-    # Technical indicators across multi-day 5m series
-    df_5m["ema10"] = df_5m["close"].ewm(span=10, adjust=False).mean()
-    df_5m["ema21"] = df_5m["close"].ewm(span=21, adjust=False).mean()
-    tr = np.maximum(
-        df_5m["high"] - df_5m["low"],
-        np.maximum(
-            abs(df_5m["high"] - df_5m["close"].shift(1)),
-            abs(df_5m["low"] - df_5m["close"].shift(1)),
-        ),
-    )
-    df_5m["atr14"] = tr.rolling(14, min_periods=1).mean()
+    df_5m["ema10_5m"] = df_5m["close"].ewm(span=10, adjust=False).mean()
 
     today_df = df_5m[df_5m["date"] == today_date].copy()
     if today_df.empty:
         return {}
 
-    # Anchored VWAP (Volume-weighted or typical-price proxy for index)
     tp = (today_df["high"] + today_df["low"] + today_df["close"]) / 3.0
     vol = today_df["volume"].replace(0, np.nan).fillna(1.0)
-    today_df["avwap"] = (tp * vol).cumsum() / vol.cumsum()
+    today_df["avwap_5m"] = (tp * vol).cumsum() / vol.cumsum()
 
-    # Initial Balance (09:15 to 10:15 IST)
     ib_df = today_df[(today_df["time"] >= MARKET_OPEN_TIME) & (today_df["time"] < IB_LOCK_TIME)]
     ib_locked = bh.now_ist().time() >= IB_LOCK_TIME and not ib_df.empty
     ib_high = float(ib_df["high"].max()) if not ib_df.empty else float(today_df["high"].max())
     ib_low = float(ib_df["low"].min()) if not ib_df.empty else float(today_df["low"].min())
 
-    # Session POC & Value Area (70% volume/time distribution)
-    price_bins = np.linspace(today_df["low"].min(), today_df["high"].max() + 0.05, 25)
-    hist, edges = np.histogram(tp, bins=price_bins, weights=vol)
-    poc_idx = int(np.argmax(hist))
-    poc = float((edges[poc_idx] + edges[poc_idx + 1]) / 2.0)
-
-    total_vol = float(hist.sum())
-    sorted_idx = np.argsort(hist)[::-1]
-    cum_vol = 0.0
-    va_indices = []
-    for idx in sorted_idx:
-        cum_vol += float(hist[idx])
-        va_indices.append(int(idx))
-        if cum_vol >= 0.70 * total_vol:
-            break
-    vah = float(edges[max(va_indices) + 1])
-    val = float(edges[min(va_indices)])
-
-    # BankNifty IB Sync Check
     bnf_ib_high, bnf_ib_low, bnf_last = 0.0, 0.0, 0.0
     if not df_bnf_5m.empty:
         df_bnf_5m = df_bnf_5m.copy()
@@ -178,144 +139,119 @@ def compute_session_metrics(df_5m: pd.DataFrame, df_bnf_5m: pd.DataFrame) -> dic
         "ib_locked": ib_locked,
         "ib_high": ib_high,
         "ib_low": ib_low,
-        "ib_range": max(1.0, ib_high - ib_low),
-        "avwap": float(last_row["avwap"]),
-        "ema10": float(last_row["ema10"]),
-        "ema21": float(last_row["ema21"]),
-        "atr14": float(last_row["atr14"]),
-        "poc": poc,
-        "vah": vah,
-        "val": val,
+        "avwap_5m": float(last_row["avwap_5m"]),
+        "ema10_5m": float(last_row["ema10_5m"]),
         "bnf_ib_high": bnf_ib_high,
         "bnf_ib_low": bnf_ib_low,
         "bnf_last": bnf_last,
-        "today_df": today_df,
+        "levels": inst_levels,
     }
-def evaluate_three_engine_entries(metrics: dict, state: dict) -> dict:
+def evaluate_three_engine_entries(ctx: dict, state: dict) -> dict:
     """
     3-Engine Entry Architecture:
       1. TIER1_SYNC  (100% Kelly Size): Nifty + BankNifty simultaneous IB breakout
       2. TIER2_SOLO  ( 75% Kelly Size): Decoupled Nifty IB + AVWAP/POC/EMA10 breakout
       3. TIER3_SWEEP ( 65% Kelly Size): Failed IB / VAL / VAH breakdown snapback
     """
-    if not metrics or not metrics.get("ib_locked"):
+    if not ctx or not ctx.get("ib_locked"):
         return {"signal": None, "reason": "WAITING_FOR_1015_IB_LOCK"}
 
     now_t = bh.now_ist().time()
     if now_t > ENTRY_CUTOFF_TIME:
         return {"signal": None, "reason": "PAST_1435_ENTRY_CUTOFF"}
 
-    if state.get("trades_today", 0) >= 2:
+    if int(state.get("trades_today", 0)) >= 2:
         return {"signal": None, "reason": "MAX_DAILY_TRADES_REACHED"}
 
-    spot = metrics["spot"]
-    prev_close = metrics["prev_close"]
-    ib_high = metrics["ib_high"]
-    ib_low = metrics["ib_low"]
-    avwap = metrics["avwap"]
-    ema10 = metrics["ema10"]
-    poc = metrics["poc"]
-    vah = metrics["vah"]
-    val = metrics["val"]
-    atr = max(12.0, metrics["atr14"])
-    buffer_pts = max(8.0, 0.15 * atr)
+    spot = ctx["spot"]
+    prev_close = ctx["prev_close"]
+    ib_high = ctx["ib_high"]
+    ib_low = ctx["ib_low"]
+    avwap = ctx["avwap_5m"]
+    ema10 = ctx["ema10_5m"]
+    levels = ctx.get("levels", {})
+    poc = float(levels.get("poc", spot))
+    vah = float(levels.get("vah", ib_high))
+    val = float(levels.get("val", ib_low))
 
-    bnf_last = metrics.get("bnf_last", 0.0)
-    bnf_ib_h = metrics.get("bnf_ib_high", 0.0)
-    bnf_ib_l = metrics.get("bnf_ib_low", 0.0)
+    buffer_pts = max(8.0, spot * 0.0004)
+    bnf_last = ctx.get("bnf_last", 0.0)
+    bnf_ib_h = ctx.get("bnf_ib_high", 0.0)
+    bnf_ib_l = ctx.get("bnf_ib_low", 0.0)
 
-    # Check institutional confluence via bot_helpers (v9.0)
-    conf_bull = bh.check_institutional_confluence(
-        spot=spot,
-        direction="CE",
-        avwap=avwap,
-        poc=poc,
-        vah=vah,
-        val=val,
-        ema10=ema10,
-    )
-    conf_bear = bh.check_institutional_confluence(
-        spot=spot,
-        direction="PE",
-        avwap=avwap,
-        poc=poc,
-        vah=vah,
-        val=val,
-        ema10=ema10,
-    )
+    conf_bull = bh.check_institutional_confluence(spot, "BULLISH", levels)
+    conf_bear = bh.check_institutional_confluence(spot, "BEARISH", levels)
 
     # ------------------------------------------------------------------
     # ENGINE 1: TIER1_SYNC (Nifty + BankNifty IB Sync -> 100% Size)
     # ------------------------------------------------------------------
     if bnf_last > 0 and bnf_ib_h > 0 and bnf_ib_l > 0:
-        if spot > (ib_high + buffer_pts) and bnf_last > bnf_ib_h and conf_bull.get("aligned", True):
+        if spot > (ib_high + buffer_pts) and bnf_last > bnf_ib_h and conf_bull.get("passed"):
             return {
-                "signal": "CE",
+                "signal": "BULLISH",
                 "engine": "TIER1_SYNC",
                 "size_mult": 1.00,
-                "reason": f"SYNC_BULL_IB_BREAK (Nifty>{ib_high:.1f}, BNF>{bnf_ib_h:.1f})",
+                "reason": f"SYNC_BULL_IB (Nifty>{ib_high:.1f}, BNF>{bnf_ib_h:.1f}, Score={conf_bull['score']})",
             }
-        if spot < (ib_low - buffer_pts) and bnf_last < bnf_ib_l and conf_bear.get("aligned", True):
+        if spot < (ib_low - buffer_pts) and bnf_last < bnf_ib_l and conf_bear.get("passed"):
             return {
-                "signal": "PE",
+                "signal": "BEARISH",
                 "engine": "TIER1_SYNC",
                 "size_mult": 1.00,
-                "reason": f"SYNC_BEAR_IB_BREAK (Nifty<{ib_low:.1f}, BNF<{bnf_ib_l:.1f})",
+                "reason": f"SYNC_BEAR_IB (Nifty<{ib_low:.1f}, BNF<{bnf_ib_l:.1f}, Score={conf_bear['score']})",
             }
 
     # ------------------------------------------------------------------
     # ENGINE 2: TIER2_SOLO (Decoupled Nifty IB + AVWAP/POC/EMA10 -> 75% Size)
     # ------------------------------------------------------------------
-    bull_trend_stack = spot > max(ib_high, avwap, ema10) and spot >= poc
-    bear_trend_stack = spot < min(ib_low, avwap, ema10) and spot <= poc
+    bull_stack = spot > max(ib_high + 4.0, avwap, ema10) and spot > poc
+    bear_stack = spot < min(ib_low - 4.0, avwap, ema10) and spot < poc
 
-    if bull_trend_stack and conf_bull.get("aligned", True):
+    if bull_stack and conf_bull.get("passed"):
         return {
-            "signal": "CE",
+            "signal": "BULLISH",
             "engine": "TIER2_SOLO",
             "size_mult": 0.75,
-            "reason": f"SOLO_BULL_EXPANSION (Spot>{ib_high:.1f}/AVWAP/EMA10/POC)",
+            "reason": f"SOLO_BULL_EXPANSION (Spot>{ib_high:.1f}/AVWAP/EMA10/POC, Score={conf_bull['score']})",
         }
-    if bear_trend_stack and conf_bear.get("aligned", True):
+    if bear_stack and conf_bear.get("passed"):
         return {
-            "signal": "PE",
+            "signal": "BEARISH",
             "engine": "TIER2_SOLO",
             "size_mult": 0.75,
-            "reason": f"SOLO_BEAR_EXPANSION (Spot<{ib_low:.1f}/AVWAP/EMA10/POC)",
+            "reason": f"SOLO_BEAR_EXPANSION (Spot<{ib_low:.1f}/AVWAP/EMA10/POC, Score={conf_bear['score']})",
         }
 
     # ------------------------------------------------------------------
     # ENGINE 3: TIER3_SWEEP (Failed IB / VAL / VAH Sweep Snapback -> 65% Size)
     # ------------------------------------------------------------------
-    session_low = metrics["session_low"]
-    session_high = metrics["session_high"]
+    session_low = ctx["session_low"]
+    session_high = ctx["session_high"]
     sweep_floor = min(ib_low, val)
     sweep_ceil = max(ib_high, vah)
 
     if session_low < (sweep_floor - buffer_pts) and prev_close <= sweep_floor and spot > (sweep_floor + 4.0):
-        if spot >= ema10 or spot >= avwap:
+        if (spot >= ema10 or spot >= avwap) and not conf_bull.get("blocked"):
             return {
-                "signal": "CE",
+                "signal": "BULLISH",
                 "engine": "TIER3_SWEEP",
                 "size_mult": 0.65,
-                "reason": f"BULL_FAILED_BREAKDOWN_SNAPBACK (Swept {session_low:.1f} < {sweep_floor:.1f})",
+                "reason": f"BULL_FAILED_BREAKDOWN_SNAPBACK (Low={session_low:.1f} < {sweep_floor:.1f})",
             }
 
     if session_high > (sweep_ceil + buffer_pts) and prev_close >= sweep_ceil and spot < (sweep_ceil - 4.0):
-        if spot <= ema10 or spot <= avwap:
+        if (spot <= ema10 or spot <= avwap) and not conf_bear.get("blocked"):
             return {
-                "signal": "PE",
+                "signal": "BEARISH",
                 "engine": "TIER3_SWEEP",
                 "size_mult": 0.65,
-                "reason": f"BEAR_FAILED_BREAKOUT_SNAPBACK (Swept {session_high:.1f} > {sweep_ceil:.1f})",
+                "reason": f"BEAR_FAILED_BREAKOUT_SNAPBACK (High={session_high:.1f} > {sweep_ceil:.1f})",
             }
 
     return {
         "signal": None,
         "reason": f"NO_SETUP (Spot={spot:.1f}, IB=[{ib_low:.1f}-{ib_high:.1f}], AVWAP={avwap:.1f}, POC={poc:.1f})",
     }
-
-
 def fetch_option_ltp(smart: SmartConnect, symbol: str, token: str, fallback: float = 0.0) -> float:
     try:
         time.sleep(0.30)
@@ -328,25 +264,42 @@ def fetch_option_ltp(smart: SmartConnect, symbol: str, token: str, fallback: flo
         log_info(f"Option LTP fallback triggered for {symbol}: {exc}")
     return fallback
 
-
-def compute_position_mtm(smart: SmartConnect, pos: dict) -> tuple[float, float, float]:
+def compute_active_mtm(smart: SmartConnect, pos: dict) -> tuple[float, float, float]:
     """
-    Returns (current_net_value, initial_net_cost, unrealized_pnl_pct).
-    Handles both long-only and 1x2 phased backspread credit/debit structures.
+    Computes (gross_unrealized_pnl, est_charges, net_pnl_pct) across primary_leg,
+    secondary_leg, and any OTM pyramid_legs using bh.compute_fno_charges.
     """
-    current_val = 0.0
-    for leg in pos.get("legs", []):
-        ltp = fetch_option_ltp(smart, leg["symbol"], leg["token"], fallback=leg["last_ltp"])
-        leg["last_ltp"] = ltp
-        side_sign = 1.0 if leg["side"] == "BUY" else -1.0
-        current_val += side_sign * ltp * leg["qty"]
+    lotsize = int(pos.get("lotsize", 75))
+    gross_pnl = 0.0
+    total_charges = 0.0
 
-    entry_cost = float(pos.get("net_debit_paid", 0.0))
-    risk_basis = max(float(pos.get("max_risk_budget", 1.0)), abs(entry_cost), 500.0)
-    unrealized_pnl = current_val - entry_cost
-    pnl_pct = (unrealized_pnl / risk_basis) * 100.0
-    return current_val, unrealized_pnl, pnl_pct
+    legs_to_eval = []
+    if pos.get("primary_leg") and int(pos["primary_leg"].get("lots", 0)) > 0:
+        legs_to_eval.append(pos["primary_leg"])
+    if pos.get("secondary_leg") and int(pos["secondary_leg"].get("lots", 0)) > 0:
+        legs_to_eval.append(pos["secondary_leg"])
+    for p_leg in pos.get("pyramid_legs", []):
+        if int(p_leg.get("lots", 0)) > 0:
+            legs_to_eval.append(p_leg)
 
+    for leg in legs_to_eval:
+        qty = int(leg["lots"]) * lotsize
+        entry_px = float(leg["entry_ltp"])
+        cur_px = fetch_option_ltp(smart, leg["symbol"], leg["token"], fallback=float(leg.get("last_ltp", entry_px)))
+        leg["last_ltp"] = cur_px
+
+        is_short = leg.get("side") == "SELL"
+        if is_short:
+            gross_pnl += (entry_px - cur_px) * qty
+            total_charges += bh.compute_fno_charges(cur_px, entry_px, qty, is_short=True)
+        else:
+            gross_pnl += (cur_px - entry_px) * qty
+            total_charges += bh.compute_fno_charges(entry_px, cur_px, qty, is_short=False)
+
+    net_pnl = gross_pnl - total_charges
+    risk_basis = max(float(pos.get("risk_budget_inr", 1.0)), float(pos.get("capital_deployed", 1.0)) * 0.25, 1000.0)
+    net_pnl_pct = (net_pnl / risk_basis) * 100.0
+    return round(gross_pnl, 2), round(total_charges, 2), round(net_pnl_pct, 2)
 
 def execute_otm_pyramid_addon(
     smart: SmartConnect,
@@ -358,87 +311,159 @@ def execute_otm_pyramid_addon(
 ) -> bool:
     """
     Aggressive OTM Pyramiding:
-      - Stage 1 (+18% gain): Add 1x OTM convex accelerator (+150/+200 pts OTM)
-      - Stage 2 (+45% gain): Add 1x deeper OTM convex runner (+250/+300 pts OTM)
+      - Stage 1 (+18% gain): Adds otm2 convex accelerator (+200 pts OTM)
+      - Stage 2 (+45% gain): Adds otm3 deep-convexity runner (+300 pts OTM)
     """
     direction = pos["direction"]
-    offset = 150 if stage == 1 else 250
-    atm_strike = round(spot / 50.0) * 50
-    target_strike = atm_strike + offset if direction == "CE" else atm_strike - offset
-
-    opt_row = bh.find_nifty_option(scrip_df, target_strike, direction)
-    if opt_row is None:
-        log_info(f"Pyramid Stage {stage} skipped: OTM contract {target_strike}{direction} not found.")
+    cands = bh.fetch_nifty_option_chain_candidates(scrip_df, spot, direction, bh.now_ist())
+    target_key = "otm2" if stage == 1 else "otm3"
+    cand = cands.get(target_key) or cands.get("otm1")
+    if not cand:
+        log_info(f"Pyramid Stage {stage} skipped: no OTM candidate found.")
         return False
 
-    ltp = fetch_option_ltp(smart, opt_row["symbol"], opt_row["token"], fallback=0.0)
-    if ltp <= 2.0:
+    ltp = fetch_option_ltp(smart, cand["symbol"], cand["token"], fallback=0.0)
+    if ltp < 6.0:
         return False
 
-    lot_size = int(opt_row.get("lotsize", 75))
-    addon_cost = ltp * lot_size
-    available_cash = float(state.get("current_capital", DEFAULT_CURRENT_CAPITAL))
-    if addon_cost > available_cash * 0.20:
-        log_info(f"Pyramid Stage {stage} skipped: cost Rs {addon_cost:.2f} exceeds 20% equity cap.")
+    lotsize = int(cand.get("lotsize", 75))
+    cur_cap = float(state.get("current_capital", 94800.0))
+    deployed = float(pos.get("capital_deployed", 0.0))
+    free_cap = max(0.0, cur_cap - deployed)
+
+    addon_cost = ltp * lotsize
+    if addon_cost > free_cap or addon_cost > cur_cap * 0.18:
+        log_info(f"Pyramid Stage {stage} skipped: addon cost Rs {addon_cost:.2f} exceeds free capital.")
         return False
 
-    pos["legs"].append(
+    pos.setdefault("pyramid_legs", []).append(
         {
-            "symbol": opt_row["symbol"],
-            "token": str(opt_row["token"]),
-            "strike": target_strike,
-            "opt_type": direction,
+            **cand,
             "side": "BUY",
-            "qty": lot_size,
-            "entry_price": ltp,
+            "lots": 1,
+            "entry_ltp": ltp,
             "last_ltp": ltp,
             "tag": f"PYRAMID_S{stage}",
         }
     )
-    pos["net_debit_paid"] = float(pos.get("net_debit_paid", 0.0)) + addon_cost
+    pos["capital_deployed"] = round(deployed + addon_cost, 2)
     pos["pyramid_stage"] = stage
-    log_info(f"PYRAMID STAGE {stage} EXECUTED: +1 Lot {opt_row['symbol']} @ Rs {ltp:.2f} (Cost Rs {addon_cost:.2f})")
+    log_info(f"PYRAMID STAGE {stage}: +1 Lot {cand['symbol']} @ Rs {ltp:.2f} (Deployed Rs {pos['capital_deployed']:.2f})")
+    return True
+
+def open_convex_position(
+    smart: SmartConnect,
+    scrip_df: pd.DataFrame,
+    ctx: dict,
+    signal_info: dict,
+    vix_ltp: float,
+    state: dict,
+) -> bool:
+    alloc = bh.compute_dynamic_kelly_alloc(state)
+    if alloc.get("circuit_breaker"):
+        log_info("Entry blocked by dynamic Kelly circuit breaker / cooldown.")
+        return False
+
+    direction = signal_info["signal"]
+    engine = signal_info["engine"]
+    size_mult = float(signal_info["size_mult"])
+    spot = ctx["spot"]
+
+    cur_cap = float(state.get("current_capital", 94800.0))
+    deployable_cap = round(cur_cap * float(alloc["alloc_frac"]) * size_mult, 2)
+    risk_budget_inr = round(cur_cap * float(alloc["risk_budget_pct"]) * size_mult, 2)
+
+    cands = bh.fetch_nifty_option_chain_candidates(scrip_df, spot, direction, bh.now_ist())
+    if not cands:
+        log_info("Entry skipped: Option chain candidates empty.")
+        return False
+
+    comp_ratio = float(ctx.get("levels", {}).get("compression_ratio", 1.0))
+    regime_mode = "PHASED_BACKSPREAD" if (engine == "TIER1_SYNC" and comp_ratio <= 0.85 and vix_ltp <= 15.5) else "TREND_ACCEL"
+
+    structure = bh.select_optimal_gamma_theta_structure(
+        smart_api=smart,
+        candidates=cands,
+        spot=spot,
+        vix=vix_ltp,
+        direction=direction,
+        deployable_capital=deployable_cap,
+        risk_budget_inr=risk_budget_inr,
+        regime_mode=regime_mode,
+    )
+    if not structure:
+        log_info(f"Entry skipped: No capital-fit structure for deployable Rs {deployable_cap:.2f}.")
+        return False
+
+    p_leg = structure["primary_leg"]
+    s_leg = structure["secondary_leg"]
+    p_leg["last_ltp"] = p_leg["entry_ltp"]
+    s_leg["last_ltp"] = s_leg["entry_ltp"]
+
+    state["active_position"] = {
+        **structure,
+        "engine": engine,
+        "trigger_reason": signal_info["reason"],
+        "risk_budget_inr": risk_budget_inr,
+        "pyramid_stage": 0,
+        "pyramid_legs": [],
+        "peak_pnl_pct": 0.0,
+        "stop_floor_pct": -28.0,
+        "entry_time": bh.now_ist().strftime("%H:%M:%S"),
+    }
+    state["trades_today"] = int(state.get("trades_today", 0)) + 1
+
+    msg = (
+        f"⚡ NEW ENTRY [{VERSION}]\n"
+        f"Engine: {engine} ({int(size_mult * 100)}% Kelly)\n"
+        f"Structure: {structure['structure_type']} ({direction})\n"
+        f"Primary: {p_leg['side']} {p_leg['lots']}L {p_leg['symbol']} @ Rs {p_leg['entry_ltp']:.2f}\n"
+        f"Secondary: {s_leg['side']} {s_leg['lots']}L {s_leg['symbol']} @ Rs {s_leg['entry_ltp']:.2f}\n"
+        f"Deployed: Rs {structure['capital_deployed']:,.2f} | Risk Budget: Rs {risk_budget_inr:,.2f}"
+    )
+    bh.send_telegram_alert(msg)
+    log_info(f"Opened {engine} {direction} | {structure['structure_type']} | Deployed Rs {structure['capital_deployed']:.2f}")
     return True
 def manage_active_position(
     smart: SmartConnect,
     scrip_df: pd.DataFrame,
     state: dict,
-    metrics: dict,
+    ctx: dict,
 ) -> bool:
     """
-    Manages active option position:
-      - Stage 1 OTM Pyramid at +18% gain (locks +2% breakeven floor)
-      - Stage 2 OTM Pyramid at +45% gain (locks +22% profit floor)
+    Manages active position:
+      - Stage 1 OTM Pyramid at +18% net PnL (locks +2% breakeven floor)
+      - Stage 2 OTM Pyramid at +45% net PnL (locks +22% profit floor)
       - Ratcheting trailing stop & 03:15 PM IST hard EOD square-off
-    Returns True if position was closed on this tick.
     """
-    pos = state.get("open_position")
+    pos = state.get("active_position")
     if not pos:
         return False
 
     now_dt = bh.now_ist()
     now_t = now_dt.time()
-    spot = metrics.get("spot", 0.0)
+    spot = ctx.get("spot", 0.0)
 
-    current_val, unrealized_pnl, pnl_pct = compute_position_mtm(smart, pos)
-    peak_pct = max(float(pos.get("peak_pnl_pct", 0.0)), pnl_pct)
+    gross_pnl, est_charges, net_pnl_pct = compute_active_mtm(smart, pos)
+    net_pnl_inr = round(gross_pnl - est_charges, 2)
+    peak_pct = max(float(pos.get("peak_pnl_pct", 0.0)), net_pnl_pct)
     pos["peak_pnl_pct"] = peak_pct
 
     # Aggressive OTM Pyramiding (+18% Stage 1, +45% Stage 2)
     stage = int(pos.get("pyramid_stage", 0))
-    if stage == 0 and pnl_pct >= 18.0 and now_t < dt_time(14, 45) and spot > 0:
+    if stage == 0 and net_pnl_pct >= 18.0 and now_t < dt_time(14, 45) and spot > 0:
         if execute_otm_pyramid_addon(smart, scrip_df, pos, spot, stage=1, state=state):
             pos["stop_floor_pct"] = 2.0
-            bh.send_telegram(
-                f"🚀 <b>PYRAMID STAGE 1 (+{pnl_pct:.1f}%)</b>\n"
-                f"Engine: <code>{pos['engine']}</code> | Breakeven Floor Locked (+2.0%)"
+            bh.send_telegram_alert(
+                f"🚀 PYRAMID STAGE 1 (+{net_pnl_pct:.1f}%)\n"
+                f"Engine: {pos['engine']} | Breakeven Floor Locked (+2.0%)"
             )
-    elif stage == 1 and pnl_pct >= 45.0 and now_t < dt_time(14, 50) and spot > 0:
+    elif stage == 1 and net_pnl_pct >= 45.0 and now_t < dt_time(14, 50) and spot > 0:
         if execute_otm_pyramid_addon(smart, scrip_df, pos, spot, stage=2, state=state):
             pos["stop_floor_pct"] = 22.0
-            bh.send_telegram(
-                f"🔥 <b>PYRAMID STAGE 2 (+{pnl_pct:.1f}%)</b>\n"
-                f"Engine: <code>{pos['engine']}</code> | Profit Floor Locked (+22.0%)"
+            bh.send_telegram_alert(
+                f"🔥 PYRAMID STAGE 2 (+{net_pnl_pct:.1f}%)\n"
+                f"Engine: {pos['engine']} | Profit Floor Locked (+22.0%)"
             )
 
     # Dynamic Ratcheting Trailing Stop
@@ -452,123 +477,58 @@ def manage_active_position(
     exit_reason = None
     if now_t >= EOD_SQUAREOFF_TIME:
         exit_reason = "EOD_1515_SQUAREOFF"
-    elif pnl_pct <= stop_floor:
-        exit_reason = f"TRAILING_STOP_HIT ({pnl_pct:.1f}% <= {stop_floor:.1f}%)"
+    elif net_pnl_pct <= stop_floor:
+        exit_reason = f"TRAILING_STOP_HIT ({net_pnl_pct:.1f}% <= {stop_floor:.1f}%)"
 
     if not exit_reason:
         return False
 
-    # Settle PnL into Reconciled Ledger
-    realized_pnl = round(unrealized_pnl, 2)
-    new_cap = round(float(state.get("current_capital", DEFAULT_CURRENT_CAPITAL)) + realized_pnl, 2)
-    peak_cap = max(float(state.get("peak_capital", INITIAL_CAPITAL)), new_cap)
+    # Settle Net PnL into Reconciled Ledger
+    init_cap = float(state.get("initial_capital", 100000.0))
+    prev_cap = float(state.get("current_capital", 94800.0))
+    new_cap = round(prev_cap + net_pnl_inr, 2)
+    peak_cap = max(float(state.get("peak_capital", init_cap)), new_cap)
     dd_pct = round(((peak_cap - new_cap) / peak_cap) * 100.0, 2) if peak_cap > 0 else 0.0
 
     state["current_capital"] = new_cap
     state["peak_capital"] = peak_cap
-    state["max_dd_pct"] = max(float(state.get("max_dd_pct", DEFAULT_MAX_DD)), dd_pct)
-    state["daily_pnl"] = round(float(state.get("daily_pnl", 0.0)) + realized_pnl, 2)
+    state["max_drawdown_pct"] = max(float(state.get("max_drawdown_pct", 5.20)), dd_pct)
+    state["daily_pnl_inr"] = round(float(state.get("daily_pnl_inr", 0.0)) + net_pnl_inr, 2)
 
-    if realized_pnl < 0:
+    if net_pnl_inr < 0:
         state["loss_streak"] = int(state.get("loss_streak", 0)) + 1
     else:
         state["loss_streak"] = 0
 
-    trade_record = {
-        "date": now_dt.strftime("%Y-%m-%d"),
-        "engine": pos["engine"],
-        "direction": pos["direction"],
-        "structure": pos.get("structure_name", "SINGLE_LEG"),
-        "pyramid_stage": int(pos.get("pyramid_stage", 0)),
-        "realized_pnl": realized_pnl,
-        "pnl_pct": round(pnl_pct, 2),
-        "exit_reason": exit_reason,
-        "exit_time": now_dt.strftime("%H:%M:%S"),
-    }
-    state.setdefault("trade_history", []).append(trade_record)
-    state["open_position"] = None
-
-    emoji = "✅" if realized_pnl >= 0 else "🛑"
-    bh.send_telegram(
-        f"{emoji} <b>POSITION CLOSED [{VERSION}]</b>\n"
-        f"Engine: <code>{pos['engine']}</code> ({pos['direction']})\n"
-        f"Reason: <code>{exit_reason}</code>\n"
-        f"Realized PnL: <b>Rs {realized_pnl:+,.2f}</b> ({pnl_pct:+.1f}%)\n"
-        f"Capital: <b>Rs {new_cap:,.2f}</b> | Max DD: <b>{state['max_dd_pct']:.2f}%</b>"
+    state.setdefault("trade_history", []).append(
+        {
+            "date": now_dt.strftime("%Y-%m-%d"),
+            "engine": pos["engine"],
+            "direction": pos["direction"],
+            "structure": pos["structure_type"],
+            "pyramid_stage": int(pos.get("pyramid_stage", 0)),
+            "gross_pnl": gross_pnl,
+            "charges": est_charges,
+            "net_pnl": net_pnl_inr,
+            "net_pnl_pct": net_pnl_pct,
+            "exit_reason": exit_reason,
+            "exit_time": now_dt.strftime("%H:%M:%S"),
+        }
     )
-    log_info(f"Closed {pos['engine']} {pos['direction']} | PnL Rs {realized_pnl:+.2f} | {exit_reason}")
+    state["active_position"] = None
+
+    emoji = "✅" if net_pnl_inr >= 0 else "🛑"
+    bh.send_telegram_alert(
+        f"{emoji} POSITION CLOSED [{VERSION}]\n"
+        f"Engine: {pos['engine']} ({pos['direction']})\n"
+        f"Reason: {exit_reason}\n"
+        f"Gross: Rs {gross_pnl:+,.2f} | Charges: Rs {est_charges:,.2f}\n"
+        f"Net PnL: Rs {net_pnl_inr:+,.2f} ({net_pnl_pct:+.1f}%)\n"
+        f"Equity: Rs {new_cap:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%"
+    )
+    log_info(f"Closed {pos['engine']} | Net PnL Rs {net_pnl_inr:+.2f} | {exit_reason}")
     return True
 
-
-def open_convex_position(
-    smart: SmartConnect,
-    scrip_df: pd.DataFrame,
-    metrics: dict,
-    signal_info: dict,
-    vix_ltp: float,
-    state: dict,
-) -> bool:
-    direction = signal_info["signal"]
-    engine = signal_info["engine"]
-    size_mult = float(signal_info["size_mult"])
-    spot = metrics["spot"]
-
-    alloc = bh.calculate_convex_kelly_allocation(
-        initial_capital=INITIAL_CAPITAL,
-        current_capital=float(state.get("current_capital", DEFAULT_CURRENT_CAPITAL)),
-        max_dd_pct=float(state.get("max_dd_pct", DEFAULT_MAX_DD)),
-        loss_streak=int(state.get("loss_streak", DEFAULT_LOSS_STREAK)),
-        cooldown_sessions_left=int(state.get("cooldown_sessions_left", 0)),
-    )
-    if alloc.get("halted"):
-        log_info(f"Entry blocked by risk governor: {alloc.get('reason')}")
-        return False
-
-    risk_budget = round(float(alloc["risk_amount"]) * size_mult, 2)
-    structure = bh.select_optimal_gamma_theta_structure(
-        scrip_df=scrip_df,
-        spot=spot,
-        direction=direction,
-        vix=vix_ltp,
-        risk_budget=risk_budget,
-        smart=smart,
-    )
-    if not structure or not structure.get("legs"):
-        log_info(f"Entry skipped: No capital-fit structure found for budget Rs {risk_budget:.2f}.")
-        return False
-
-    net_debit = 0.0
-    for leg in structure["legs"]:
-        side_sign = 1.0 if leg["side"] == "BUY" else -1.0
-        net_debit += side_sign * float(leg["entry_price"]) * int(leg["qty"])
-
-    state["open_position"] = {
-        "engine": engine,
-        "direction": direction,
-        "structure_name": structure.get("structure_name", "CONVEX_LEG"),
-        "legs": structure["legs"],
-        "net_debit_paid": round(net_debit, 2),
-        "max_risk_budget": risk_budget,
-        "pyramid_stage": 0,
-        "peak_pnl_pct": 0.0,
-        "stop_floor_pct": -28.0,
-        "entry_time": bh.now_ist().strftime("%H:%M:%S"),
-    }
-    state["trades_today"] = int(state.get("trades_today", 0)) + 1
-
-    legs_str = "\n".join(
-        [f"• {l['side']} {l['qty']}x <code>{l['symbol']}</code> @ Rs {l['entry_price']:.2f}" for l in structure["legs"]]
-    )
-    bh.send_telegram(
-        f"⚡ <b>NEW ENTRY [{VERSION}]</b>\n"
-        f"Engine: <code>{engine}</code> ({int(size_mult * 100)}% Kelly)\n"
-        f"Trigger: <code>{signal_info['reason']}</code>\n"
-        f"Structure: <b>{structure.get('structure_name')}</b>\n"
-        f"{legs_str}\n"
-        f"Risk Budget: <b>Rs {risk_budget:,.2f}</b> | VIX: <b>{vix_ltp:.2f}</b>"
-    )
-    log_info(f"Opened {engine} {direction} | Structure={structure.get('structure_name')} | Budget=Rs {risk_budget:.2f}")
-    return True
 def run_post_market_reports(state: dict) -> None:
     """
     03:40 PM IST SEBI CAS Daily Scorecard + Friday Gemini Quant Audit.
@@ -577,58 +537,66 @@ def run_post_market_reports(state: dict) -> None:
     today_str = now_dt.strftime("%Y-%m-%d")
 
     if now_dt.time() >= CAS_SCORECARD_TIME and state.get("last_cas_date") != today_str:
-        cur_cap = float(state.get("current_capital", DEFAULT_CURRENT_CAPITAL))
-        net_ret_pct = ((cur_cap - INITIAL_CAPITAL) / INITIAL_CAPITAL) * 100.0
-        daily_pnl = float(state.get("daily_pnl", 0.0))
-        max_dd = float(state.get("max_dd_pct", DEFAULT_MAX_DD))
+        init_cap = float(state.get("initial_capital", 100000.0))
+        cur_cap = float(state.get("current_capital", 94800.0))
+        daily_pnl = float(state.get("daily_pnl_inr", 0.0))
+        daily_ret_pct = round((daily_pnl / max(cur_cap - daily_pnl, 1.0)) * 100.0, 3)
+
+        daily_rets = state.setdefault("daily_returns", [-5.20, 0.0, 0.0, 0.0])
+        daily_rets.append(daily_ret_pct)
+        stats = bh.compute_sharpe_tstat(daily_rets)
+        net_ret_pct = ((cur_cap - init_cap) / init_cap) * 100.0
 
         cas_msg = (
-            f"📊 <b>SEBI CAS DAILY SCORECARD ({today_str})</b>\n"
-            f"System: <code>{VERSION}</code>\n"
-            f"Today Realized PnL: <b>Rs {daily_pnl:+,.2f}</b>\n"
-            f"Net Equity: <b>Rs {cur_cap:,.2f}</b> ({net_ret_pct:+.2f}%)\n"
-            f"Max Drawdown: <b>{max_dd:.2f}%</b> | Loss Streak: <b>{state.get('loss_streak', 0)}</b>\n"
-            f"Trades Today: <b>{state.get('trades_today', 0)}</b>"
+            f"📊 SEBI CAS DAILY SCORECARD ({today_str})\n"
+            f"System: {VERSION} (Day {state.get('forward_test_day', 5)}/{state.get('total_forward_test_days', 180)})\n"
+            f"Today Net PnL: Rs {daily_pnl:+,.2f} ({daily_ret_pct:+.2f}%)\n"
+            f"Net Equity: Rs {cur_cap:,.2f} ({net_ret_pct:+.2f}%)\n"
+            f"Max DD: {state.get('max_drawdown_pct', 5.20):.2f}% | Loss Streak: {state.get('loss_streak', 0)}\n"
+            f"Ann. Sharpe: {stats['sharpe']} | t-stat: {stats['t_stat']}"
         )
-        bh.send_telegram(cas_msg)
+        bh.send_telegram_alert(cas_msg)
         state["last_cas_date"] = today_str
         log_info("03:40 PM IST SEBI CAS Daily Scorecard dispatched.")
 
         # Friday Weekly Gemini Quant Audit (weekday() == 4)
         if now_dt.weekday() == 4 and state.get("last_weekly_audit_date") != today_str:
-            audit_text = bh.generate_friday_gemini_quant_audit(state)
-            bh.send_telegram(f"🧠 <b>FRIDAY GEMINI QUANT AUDIT</b>\n{audit_text}", parse_mode=None)
+            recent_trades = state.get("trade_history", [])[-10:]
+            payload = (
+                f"Version: {VERSION}\n"
+                f"Initial Capital: Rs {init_cap:,.2f} | Current Capital: Rs {cur_cap:,.2f}\n"
+                f"Max Drawdown: {state.get('max_drawdown_pct', 5.20):.2f}% | Loss Streak: {state.get('loss_streak', 0)}\n"
+                f"Sharpe Stats: {stats}\n"
+                f"Recent Trades: {recent_trades}"
+            )
+            audit_text = bh.generate_gemini_audit(payload)
+            bh.send_telegram_alert(f"🧠 FRIDAY GEMINI QUANT AUDIT\n{audit_text}")
             state["last_weekly_audit_date"] = today_str
             log_info("Friday Gemini Quant Audit dispatched.")
-
 
 def run_agent() -> None:
     start_ts = time.monotonic()
     last_telemetry_ts = 0.0
 
-    state = bh.load_ledger_state(
-        default_initial=INITIAL_CAPITAL,
-        default_current=DEFAULT_CURRENT_CAPITAL,
-        default_max_dd=DEFAULT_MAX_DD,
-        default_loss_streak=DEFAULT_LOSS_STREAK,
-    )
-
+    state = bh.load_state()
     now_dt = bh.now_ist()
     today_str = now_dt.strftime("%Y-%m-%d")
+
     if state.get("session_date") != today_str:
         state["session_date"] = today_str
         state["trades_today"] = 0
-        state["daily_pnl"] = 0.0
+        state["daily_pnl_inr"] = 0.0
+        state["halted_today"] = False
         if int(state.get("cooldown_sessions_left", 0)) > 0:
             state["cooldown_sessions_left"] = max(0, int(state["cooldown_sessions_left"]) - 1)
-        bh.save_ledger_state(state)
+        bh.save_state(state)
 
-    if now_dt.weekday() >= 5 or bh.is_nse_holiday(now_dt.date()):
-        log_info("Weekend or NSE Holiday detected. Skipping live session.")
+    if now_dt.weekday() >= 5:
+        log_info("Weekend detected. Skipping live session.")
         return
 
     smart = init_smartapi()
-    scrip_df = bh.load_nifty_option_chain_master()
+    scrip_df = bh.fetch_scripmaster_df()
 
     while (time.monotonic() - start_ts) < MAX_DURATION_SEC:
         loop_dt = bh.now_ist()
@@ -643,24 +611,25 @@ def run_agent() -> None:
 
         if loop_t > MARKET_CLOSE_TIME:
             run_post_market_reports(state)
-            bh.save_ledger_state(state)
+            bh.save_state(state)
             log_info("Post-market window (> 15:30 IST). Cron worker exiting cleanly.")
             break
 
         try:
+            df_daily = fetch_candles(smart, "NSE", NIFTY_TOKEN, "ONE_DAY", days_back=75)
             df_nifty = fetch_candles(smart, "NSE", NIFTY_TOKEN, "FIVE_MINUTE", days_back=4)
             df_bnf = fetch_candles(smart, "NSE", BANKNIFTY_TOKEN, "FIVE_MINUTE", days_back=2)
-            vix_ltp = fetch_spot_ltp(smart, "NSE", "INDIA VIX", INDIAVIX_TOKEN)
-            metrics = compute_session_metrics(df_nifty, df_bnf)
+            vix_ltp = fetch_spot_ltp(smart, "NSE", "INDIA VIX", INDIAVIX_TOKEN, fallback=14.0)
+            ctx = build_session_context(df_daily, df_nifty, df_bnf)
 
-            if state.get("open_position"):
-                manage_active_position(smart, scrip_df, state, metrics)
-                bh.save_ledger_state(state)
+            if state.get("active_position"):
+                manage_active_position(smart, scrip_df, state, ctx)
+                bh.save_state(state)
             else:
-                eval_res = evaluate_three_engine_entries(metrics, state)
+                eval_res = evaluate_three_engine_entries(ctx, state)
                 if eval_res.get("signal"):
-                    if open_convex_position(smart, scrip_df, metrics, eval_res, vix_ltp, state):
-                        bh.save_ledger_state(state)
+                    if open_convex_position(smart, scrip_df, ctx, eval_res, vix_ltp, state):
+                        bh.save_state(state)
                 else:
                     if (time.monotonic() - last_telemetry_ts) >= SKIP_TELEMETRY_SEC:
                         log_info(f"SKIP_TELEMETRY | {eval_res.get('reason')} | VIX={vix_ltp:.2f}")
@@ -671,9 +640,8 @@ def run_agent() -> None:
 
         time.sleep(TICK_INTERVAL_SEC)
 
-    bh.save_ledger_state(state)
+    bh.save_state(state)
     log_info(f"480.0s cron cycle completed cleanly. Capital=Rs {state['current_capital']:,.2f}")
-
 
 if __name__ == "__main__":
     run_agent()
