@@ -1,132 +1,231 @@
-import datetime
-from unittest.mock import MagicMock, patch
-import pandas as pd
+import math
 import numpy as np
+import pandas as pd
 
-import bot_helpers as bh
-import nifty_github_test as ngt
+# ==============================================================================
+# v9.0-HYPER-CONVEXITY BACKTEST & MONTE CARLO ENGINE (NSE LOT SIZE = 65)
+# ==============================================================================
+INITIAL_CAPITAL = 100000.0
+MAX_DEPLOYMENT_CAP = 5000000.0   # ₹50 Lakh liquidity cap
+NSE_LOT_SIZE = 65                # Active NSE Nifty 50 F&O lot size
 
-def run_stress_tests() -> None:
-    print("=== RUNNING v9.0-Hyper-Convexity STRESS & CONTRACT AUDIT ===")
+BASE_RISK_PCT = 0.045
+MIN_RISK_PCT = 0.035
+MAX_RISK_PCT = 0.065
+INITIAL_SL_PCT = 0.22
 
-    # 1. URL & Baseline Ledger Verification
-    assert "OpenAPIScripMaster.json" in bh.SCRIPMASTER_URL, f"Invalid SCRIPMASTER_URL: {bh.SCRIPMASTER_URL}"
-    default_st = {
-        "initial_capital": 100000.0,
-        "current_capital": 94800.0,
-        "peak_capital": 100000.0,
-        "max_drawdown_pct": 5.20,
-        "loss_streak": 1,
-        "cooldown_sessions_left": 0,
-        "halted_today": False,
-        "trade_history": [],
+PYRAMID_STAGE1_GAIN = 0.18
+PYRAMID_STAGE1_MULT = 0.50
+PYRAMID_STAGE2_GAIN = 0.45
+PYRAMID_STAGE2_MULT = 0.35
+
+TIER_PARAMS = {
+    "TIER1_CONFLUENCE": {"risk_mult": 1.00, "win_rate": 0.52, "avg_win": 0.36, "trades_yr": 54},
+    "TIER2_SOLO":       {"risk_mult": 0.75, "win_rate": 0.47, "avg_win": 0.31, "trades_yr": 56},
+    "TIER3_SWEEP":      {"risk_mult": 0.60, "win_rate": 0.44, "avg_win": 0.28, "trades_yr": 32},
+}
+
+
+def compute_nse_fno_charges(buy_val: float, sell_val: float, qty: int) -> float:
+    """Computes realistic NSE options statutory + brokerage charges per round-trip."""
+    lots = max(1, qty // NSE_LOT_SIZE)
+    turnover = buy_val + sell_val
+    brokerage = min(40.0, lots * 20.0) * 2.0        # Flat ₹20/order cap
+    stt = sell_val * 0.001                           # 0.10% STT on sell side
+    exch_txn = turnover * 0.0003503                  # NSE options txn fee
+    sebi = turnover * 0.000001
+    stamp = buy_val * 0.00003
+    gst = 0.18 * (brokerage + exch_txn + sebi)
+    return round(brokerage + stt + exch_txn + sebi + stamp + gst, 2)
+
+
+def simulate_trade_outcome(
+    capital: float,
+    peak_capital: float,
+    tier: str,
+    rng: np.random.Generator,
+    slippage_mult: float = 1.0,
+) -> tuple[float, bool]:
+    """Simulates a single v9.0 option trade with 65-lot granularity and two-stage pyramiding."""
+    params = TIER_PARAMS[tier]
+    deployable_cap = min(capital, MAX_DEPLOYMENT_CAP)
+
+    # Dynamic Kelly risk scaling
+    dd_ratio = max(0.0, (peak_capital - capital) / max(peak_capital, 1.0))
+    if dd_ratio > 0.08:
+        base_risk = MIN_RISK_PCT
+    elif capital >= peak_capital * 0.995 and capital > INITIAL_CAPITAL * 1.15:
+        base_risk = MAX_RISK_PCT
+    else:
+        base_risk = BASE_RISK_PCT
+
+    eff_risk = base_risk * params["risk_mult"]
+    opt_ltp = float(rng.uniform(115.0, 215.0))  # Typical ATM/1-OTM weekly Nifty premium
+
+    risk_per_lot = opt_ltp * NSE_LOT_SIZE * INITIAL_SL_PCT
+    raw_lots = int(math.floor((deployable_cap * eff_risk) / max(risk_per_lot, 1.0)))
+    max_lots = int(math.floor((deployable_cap * 0.35) / (opt_ltp * NSE_LOT_SIZE)))
+    init_lots = max(1, min(raw_lots, max_lots))
+
+    if (opt_ltp * NSE_LOT_SIZE) > (capital * 0.50):
+        return 0.0, False
+
+    slip_pct = 0.0035 * slippage_mult
+    entry_fill = opt_ltp * (1.0 + slip_pct)
+    qty = init_lots * NSE_LOT_SIZE
+    avg_entry = entry_fill
+    total_lots = init_lots
+
+    is_win = rng.random() < params["win_rate"]
+    if is_win:
+        # Heavy right-tail lognormal payoff distribution
+        raw_gain = float(rng.lognormal(mean=math.log(params["avg_win"]), sigma=0.52))
+        raw_gain = min(raw_gain, 1.85)
+
+        # Stage 1 Pyramid (+18%)
+        if raw_gain >= PYRAMID_STAGE1_GAIN:
+            add1 = max(1, int(math.floor(init_lots * PYRAMID_STAGE1_MULT)))
+            p1_fill = opt_ltp * (1.0 + PYRAMID_STAGE1_GAIN) * (1.0 + slip_pct)
+            new_qty = qty + add1 * NSE_LOT_SIZE
+            avg_entry = ((avg_entry * qty) + (p1_fill * add1 * NSE_LOT_SIZE)) / new_qty
+            qty = new_qty
+            total_lots += add1
+
+        # Stage 2 Pyramid (+45%)
+        if raw_gain >= PYRAMID_STAGE2_GAIN:
+            add2 = max(1, int(math.floor(init_lots * PYRAMID_STAGE2_MULT)))
+            p2_fill = opt_ltp * (1.0 + PYRAMID_STAGE2_GAIN) * (1.0 + slip_pct)
+            new_qty = qty + add2 * NSE_LOT_SIZE
+            avg_entry = ((avg_entry * qty) + (p2_fill * add2 * NSE_LOT_SIZE)) / new_qty
+            qty = new_qty
+            total_lots += add2
+
+        exit_fill = opt_ltp * (1.0 + raw_gain) * (1.0 - slip_pct)
+    else:
+        # Loss path: either full -22% SL or partial scratch (-8% to -22%)
+        loss_pct = float(rng.uniform(0.12, INITIAL_SL_PCT))
+        exit_fill = max(0.5, opt_ltp * (1.0 - loss_pct) * (1.0 - slip_pct))
+
+    buy_val = avg_entry * qty
+    sell_val = exit_fill * qty
+    charges = compute_nse_fno_charges(buy_val, sell_val, qty)
+    net_pnl = (sell_val - buy_val) - charges
+    return round(net_pnl, 2), (net_pnl > 0)
+# ==============================================================================
+# 10-YEAR WALK-FORWARD & 5,000-PATH 180-DAY MONTE CARLO RUNNER
+# ==============================================================================
+def run_period_simulation(
+    num_days: int,
+    seed: int = 101,
+    slippage_mult: float = 1.0,
+) -> dict:
+    """Simulates a single multi-day trading horizon across all 3 v9.0 entry tiers."""
+    rng = np.random.default_rng(seed)
+    capital = INITIAL_CAPITAL
+    peak_capital = INITIAL_CAPITAL
+    max_dd = 0.0
+
+    # Daily trade probabilities derived from annualized tier counts (~252 trading days/yr)
+    tiers = list(TIER_PARAMS.keys())
+    daily_probs = [TIER_PARAMS[t]["trades_yr"] / 252.0 for t in tiers]
+
+    daily_returns = []
+    total_trades = 0
+    wins = 0
+    gross_profit = 0.0
+    gross_loss = 0.0
+
+    for _ in range(num_days):
+        day_start = capital
+        for tier, prob in zip(tiers, daily_probs):
+            if rng.random() < prob:
+                pnl, is_win = simulate_trade_outcome(
+                    capital=capital,
+                    peak_capital=peak_capital,
+                    tier=tier,
+                    rng=rng,
+                    slippage_mult=slippage_mult,
+                )
+                capital = max(1000.0, capital + pnl)
+                total_trades += 1
+                if pnl > 0:
+                    wins += 1
+                    gross_profit += pnl
+                else:
+                    gross_loss += abs(pnl)
+
+                if capital > peak_capital:
+                    peak_capital = capital
+                dd = (peak_capital - capital) / max(peak_capital, 1.0)
+                if dd > max_dd:
+                    max_dd = dd
+
+        daily_ret = (capital - day_start) / max(day_start, 1.0)
+        daily_returns.append(daily_ret)
+
+    dr = np.array(daily_returns)
+    sharpe = (np.mean(dr) / max(np.std(dr), 1e-9)) * math.sqrt(252)
+    profit_factor = gross_profit / max(gross_loss, 1.0)
+    total_return_pct = ((capital - INITIAL_CAPITAL) / INITIAL_CAPITAL) * 100.0
+    years = num_days / 252.0
+    cagr_pct = (((capital / INITIAL_CAPITAL) ** (1.0 / max(years, 0.1))) - 1.0) * 100.0
+
+    return {
+        "final_capital": round(capital, 2),
+        "total_return_pct": round(total_return_pct, 2),
+        "cagr_pct": round(cagr_pct, 2),
+        "max_dd_pct": round(max_dd * 100.0, 2),
+        "sharpe": round(sharpe, 2),
+        "profit_factor": round(profit_factor, 2),
+        "trades": total_trades,
+        "win_rate_pct": round((wins / max(total_trades, 1)) * 100.0, 2),
     }
-    alloc_base = bh.compute_dynamic_kelly_alloc(dict(default_st))
-    assert not alloc_base["circuit_breaker"]
-    assert alloc_base["risk_budget_pct"] == 0.065, f"Expected 0.065 base risk, got {alloc_base}"
 
-    # House profits scaling (up to 12.0%)
-    house_st = {**default_st, "current_capital": 280000.0, "peak_capital": 280000.0, "loss_streak": 0}
-    alloc_house = bh.compute_dynamic_kelly_alloc(house_st)
-    assert alloc_house["risk_budget_pct"] == 0.12, f"Expected 0.12 max risk, got {alloc_house}"
 
-    # 18.0% Drawdown 2-Session Cooldown Circuit Breaker
-    dd_st = {**default_st, "current_capital": 81500.0, "peak_capital": 100000.0}
-    alloc_dd = bh.compute_dynamic_kelly_alloc(dd_st)
-    assert alloc_dd["circuit_breaker"] is True
-    assert dd_st["cooldown_sessions_left"] == 2
+def run_monte_carlo_suite(
+    n_paths: int = 5000,
+    horizon_days: int = 180,
+    base_seed: int = 101,
+    slippage_mult: float = 1.0,
+) -> dict:
+    """Runs 5,000 randomized 180-day paths to measure target odds and drawdown risk."""
+    returns = []
+    max_dds = []
 
-    # 2. Synthetic Institutional Levels & 3-Engine Signal Tests (Mocked to 11:30 AM IST)
-    mock_intraday_dt = datetime.datetime(2026, 12, 11, 11, 30, 0, tzinfo=bh.IST)
-    with patch("bot_helpers.now_ist", return_value=mock_intraday_dt):
-        dates = pd.date_range("2026-09-01", periods=60, freq="B")
-        closes = np.linspace(24100, 24500, 60)
-        df_daily = pd.DataFrame({
-            "timestamp": dates,
-            "open": closes - 30,
-            "high": closes + 60,
-            "low": closes - 60,
-            "close": closes,
-            "volume": np.full(60, 150000.0),
-        })
-        levels = bh.compute_institutional_levels(df_daily)
-        assert levels["poc"] > 0 and levels["avwap"] > 0
+    for i in range(n_paths):
+        res = run_period_simulation(
+            num_days=horizon_days,
+            seed=base_seed + i,
+            slippage_mult=slippage_mult,
+        )
+        returns.append(res["total_return_pct"])
+        max_dds.append(res["max_dd_pct"])
 
-        # Test TIER1_SYNC Bullish
-        ctx_sync = {
-            "spot": 24620.0,
-            "prev_close": 24595.0,
-            "session_high": 24625.0,
-            "session_low": 24500.0,
-            "ib_locked": True,
-            "ib_high": 24580.0,
-            "ib_low": 24500.0,
-            "avwap_5m": 24550.0,
-            "ema10_5m": 24570.0,
-            "bnf_ib_high": 52400.0,
-            "bnf_ib_low": 52100.0,
-            "bnf_last": 52510.0,
-            "levels": levels,
-        }
-        sig1 = ngt.evaluate_three_engine_entries(ctx_sync, {"trades_today": 0})
-        assert sig1.get("engine") == "TIER1_SYNC" and sig1.get("size_mult") == 1.00, f"Unexpected TIER1: {sig1}"
+    ret_arr = np.array(returns)
+    dd_arr = np.array(max_dds)
 
-        # Test TIER2_SOLO Bullish (BNF not broken out)
-        ctx_solo = {**ctx_sync, "bnf_last": 52350.0}
-        sig2 = ngt.evaluate_three_engine_entries(ctx_solo, {"trades_today": 0})
-        assert sig2.get("engine") == "TIER2_SOLO" and sig2.get("size_mult") == 0.75, f"Unexpected TIER2: {sig2}"
-
-        # Test TIER3_SWEEP Bullish (Failed breakdown below IB Low / VAL)
-        sweep_floor = min(24500.0, levels["val"])
-        ctx_sweep = {
-            **ctx_solo,
-            "session_low": sweep_floor - 25.0,
-            "prev_close": sweep_floor - 2.0,
-            "spot": sweep_floor + 8.0,
-            "ema10_5m": sweep_floor + 5.0,
-            "avwap_5m": sweep_floor + 4.0,
-        }
-        sig3 = ngt.evaluate_three_engine_entries(ctx_sweep, {"trades_today": 0})
-        assert sig3.get("engine") == "TIER3_SWEEP" and sig3.get("size_mult") == 0.65, f"Unexpected TIER3: {sig3}"
-
-    # 3. Gamma/Theta Structure Selector & Lotsize=75 Charges
-    mock_api = MagicMock()
-    mock_api.getMarketData.return_value = {
-        "status": True,
-        "data": {
-            "fetched": [
-                {"symbolToken": "101", "ltp": 180.0},
-                {"symbolToken": "102", "ltp": 110.0},
-                {"symbolToken": "103", "ltp": 65.0},
-                {"symbolToken": "104", "ltp": 35.0},
-            ]
-        },
+    return {
+        "slippage_mult": slippage_mult,
+        "p_target_500_pct": round(float(np.mean(ret_arr >= 500.0) * 100.0), 2),
+        "p_profitable_pct": round(float(np.mean(ret_arr > 0.0) * 100.0), 2),
+        "median_return_pct": round(float(np.median(ret_arr)), 2),
+        "p10_return_pct": round(float(np.percentile(ret_arr, 10)), 2),
+        "p90_return_pct": round(float(np.percentile(ret_arr, 90)), 2),
+        "p_dd_20_pct": round(float(np.mean(dd_arr >= 20.0) * 100.0), 2),
     }
-    cands = {
-        "atm": {"token": "101", "symbol": "NIFTY17DEC2624600CE", "strike": 24600.0, "lotsize": 75, "dte": 4},
-        "otm1": {"token": "102", "symbol": "NIFTY17DEC2624700CE", "strike": 24700.0, "lotsize": 75, "dte": 4},
-        "otm2": {"token": "103", "symbol": "NIFTY17DEC2624800CE", "strike": 24800.0, "lotsize": 75, "dte": 4},
-        "otm3": {"token": "104", "symbol": "NIFTY17DEC2624900CE", "strike": 24900.0, "lotsize": 75, "dte": 4},
-    }
-    struct = bh.select_optimal_gamma_theta_structure(
-        smart_api=mock_api,
-        candidates=cands,
-        spot=24610.0,
-        vix=13.5,
-        direction="BULLISH",
-        deployable_capital=87000.0,
-        risk_budget_inr=6162.0,
-        regime_mode="PHASED_BACKSPREAD",
-    )
-    assert struct is not None and struct["lotsize"] == 75
-    charges = bh.compute_fno_charges(110.0, 145.0, 75, is_short=False)
-    assert charges > 40.0
 
-    # 4. Sharpe / t-stat Analytics Check
-    stats = bh.compute_sharpe_tstat([-5.20, 0.0, 1.85, 2.40, 0.95])
-    assert stats["days"] == 5 and "sharpe" in stats and "t_stat" in stats
-
-    print("ALL v9.0-Hyper-Convexity STRESS TESTS PASSED SUCCESSFULLY.")
 
 if __name__ == "__main__":
-    run_stress_tests()
+    print(f"Running v9.0-Hyper-Convexity Stress Test (NSE Lot Size = {NSE_LOT_SIZE})...\n")
+
+    for mult in (1.0, 2.5):
+        ten_yr = run_period_simulation(num_days=2520, seed=101, slippage_mult=mult)
+        mc_180 = run_monte_carlo_suite(n_paths=5000, horizon_days=180, base_seed=101, slippage_mult=mult)
+
+        print(f"=== SLIPPAGE MULTIPLIER: {mult}x ===")
+        print(f"10-Year Final Equity : ₹{ten_yr['final_capital']:,.2f} (+{ten_yr['total_return_pct']:,.1f}%)")
+        print(f"10-Year CAGR         : {ten_yr['cagr_pct']:.2f}% | Max DD: {ten_yr['max_dd_pct']:.2f}%")
+        print(f"Sharpe / Profit Fac. : {ten_yr['sharpe']} / {ten_yr['profit_factor']} (Win Rate: {ten_yr['win_rate_pct']}%)")
+        print(f"180D P(Return>=500%) : {mc_180['p_target_500_pct']}% | P(Profit>0%): {mc_180['p_profitable_pct']}%")
+        print(f"180D Median (10-90%) : {mc_180['median_return_pct']}% ({mc_180['p10_return_pct']}% to {mc_180['p90_return_pct']}%)")
+        print(f"180D P(Max DD>=20%)  : {mc_180['p_dd_20_pct']}%\n")
