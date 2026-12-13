@@ -2,6 +2,7 @@ import os
 import math
 import traceback
 from datetime import timedelta
+import numpy as np
 import pandas as pd
 import pyotp
 from SmartApi import SmartConnect
@@ -23,9 +24,9 @@ from bot_helpers import (
 )
 
 # ==============================================================================
-# v9.0-HYPER-CONVEXITY LIVE ENGINE CONSTANTS
+# v11.0-APEX-MANIFOLD LIVE ENGINE CONSTANTS (NSE LOT SIZE = 65 | ₹50L CAP)
 # ==============================================================================
-STRATEGY_VERSION = "v9.0-Hyper-Convexity"
+STRATEGY_VERSION = "v11.0-Apex-Manifold"
 MAX_DEPLOYMENT_CAP = 5000000.0
 DEFAULT_LOT_SIZE = 65
 
@@ -33,10 +34,10 @@ NIFTY_TOKEN = "99926000"
 BANKNIFTY_TOKEN = "99926009"
 INDIA_VIX_TOKEN = "99926017"
 
-TIER_RISK_MULTIPLIERS = {
-    "TIER1_CONFLUENCE": 1.00,
-    "TIER2_SOLO": 0.75,
-    "TIER3_SWEEP": 0.60,
+BAYESIAN_PRIORS = {
+    "TIER1_CONFLUENCE": {"alpha": 14.0, "beta": 10.0, "payoff_b": 1.65, "base_mult": 1.00},
+    "TIER2_SOLO":       {"alpha": 12.0, "beta": 11.0, "payoff_b": 1.50, "base_mult": 0.80},
+    "TIER3_SWEEP":      {"alpha": 11.0, "beta": 11.0, "payoff_b": 1.45, "base_mult": 0.65},
 }
 
 # ==============================================================================
@@ -98,96 +99,282 @@ def fetch_india_vix(smart_api: SmartConnect) -> float:
         print(f"[VIX_ERR] {e}")
     return 14.5
 # ==============================================================================
-# v9.0 3-ENGINE SIGNAL DETECTOR (TIER 1 CONFLUENCE / TIER 2 SOLO / TIER 3 SWEEP)
+# v11.0 PURE-NUMPY MATHEMATICAL STATE ESTIMATORS
 # ==============================================================================
-def evaluate_v9_entry_signal(
+def run_kalman_filter_2d(prices: np.ndarray) -> tuple[float, float]:
+    """2D state-space Kalman Filter tracking latent price x_hat and velocity v_hat."""
+    if len(prices) < 3:
+        return float(prices[-1]), 0.0
+
+    x = np.array([float(prices[0]), 0.0], dtype=float)
+    F = np.array([[1.0, 1.0], [0.0, 0.92]], dtype=float)
+    H = np.array([[1.0, 0.0]], dtype=float)
+    P = np.eye(2) * 10.0
+    Q = np.array([[1.5, 0.0], [0.0, 0.35]], dtype=float)
+    R = np.array([[18.0]], dtype=float)
+
+    for z in prices[1:]:
+        x_pred = F @ x
+        P_pred = F @ P @ F.T + Q
+        y = float(z) - float((H @ x_pred)[0])
+        S = float((H @ P_pred @ H.T + R)[0, 0])
+        K = (P_pred @ H.T) / max(S, 1e-6)
+        x = x_pred + K.flatten() * y
+        P = (np.eye(2) - K @ H) @ P_pred
+
+    return round(float(x[0]), 2), round(float(x[1]), 4)
+
+def forecast_garch_11_annual_vol(closes: np.ndarray) -> float:
+    """GARCH(1,1) conditional variance forecast converted to annualized % volatility."""
+    if len(closes) < 20:
+        return 14.5
+
+    rets = np.diff(np.log(np.maximum(closes, 1.0))) * 100.0
+    var_uncond = max(float(np.var(rets)), 1e-4)
+    omega = 0.05 * var_uncond
+    alpha = 0.12
+    beta = 0.83
+
+    sigma2 = var_uncond
+    for r in rets:
+        sigma2 = omega + alpha * (r * r) + beta * sigma2
+
+    # 25 bars/day (15m) * 252 trading days = 6,300 bars/year
+    ann_vol = math.sqrt(max(sigma2, 1e-6) * 6300.0)
+    return round(float(np.clip(ann_vol, 6.0, 65.0)), 2)
+
+def compute_hmm_regime_probs(closes: np.ndarray, garch_vol: float) -> dict[str, float]:
+    """3-State Hidden Markov Model forward filter: State 0=Trend, 1=Chop, 2=Panic."""
+    if len(closes) < 15:
+        return {"trend": 0.45, "chop": 0.45, "panic": 0.10}
+
+    rets = np.diff(closes) / np.maximum(closes[:-1], 1.0)
+    # Transition matrix A (sticky regimes)
+    A = np.array([
+        [0.82, 0.14, 0.04],
+        [0.16, 0.80, 0.04],
+        [0.12, 0.18, 0.70],
+    ], dtype=float)
+
+    pi = np.array([0.40, 0.50, 0.10], dtype=float)
+    vol_scale = max(garch_vol / 100.0 / math.sqrt(6300.0), 0.0008)
+
+    for r in rets[-25:]:
+        z = abs(r) / vol_scale
+        # Gaussian-like emission likelihoods for Trend, Chop, Panic
+        lik_trend = math.exp(-0.5 * ((z - 1.35) / 0.75) ** 2) + 1e-4
+        lik_chop = math.exp(-0.5 * ((z - 0.35) / 0.45) ** 2) + 1e-4
+        lik_panic = math.exp(-0.5 * ((z - 2.60) / 0.95) ** 2) + 1e-4
+        B = np.array([lik_trend, lik_chop, lik_panic], dtype=float)
+        pi = (pi @ A) * B
+        pi /= max(float(np.sum(pi)), 1e-9)
+
+    return {
+        "trend": round(float(pi[0]), 3),
+        "chop": round(float(pi[1]), 3),
+        "panic": round(float(pi[2]), 3),
+    }
+
+def compute_ou_zscore(closes: np.ndarray, anchor_mean: float) -> float:
+    """Ornstein-Uhlenbeck mean-reversion z-score around institutional anchor."""
+    if len(closes) < 12:
+        return 0.0
+    window = closes[-20:]
+    std_eq = max(float(np.std(window)), 5.0)
+    return round((float(closes[-1]) - anchor_mean) / std_eq, 3)
+
+def compute_hawkes_intensity(df_15m: pd.DataFrame) -> float:
+    """Hawkes self-exciting order-flow intensity lambda(t) from range/volume shocks."""
+    if len(df_15m) < 10:
+        return 1.0
+
+    recent = df_15m.tail(16).reset_index(drop=True)
+    ranges = (recent["high"] - recent["low"]).to_numpy(dtype=float)
+    med_range = max(float(np.median(ranges)), 1.0)
+    shocks = np.where(ranges > 1.45 * med_range, ranges / med_range, 0.0)
+
+    mu = 0.85
+    alpha = 0.42
+    beta = 0.35
+    n = len(shocks)
+    intensity = mu
+    for i in range(n - 1):
+        if shocks[i] > 0:
+            dt = (n - 1) - i
+            intensity += alpha * shocks[i] * math.exp(-beta * dt)
+
+    return round(float(intensity), 3)
+
+def get_bayesian_tier_multiplier(state: dict, tier: str) -> tuple[float, float]:
+    """Updates Beta-Binomial posterior win probability from live trade_history."""
+    prior = BAYESIAN_PRIORS.get(tier, BAYESIAN_PRIORS["TIER2_SOLO"])
+    alpha = prior["alpha"]
+    beta = prior["beta"]
+    b = prior["payoff_b"]
+
+    for t in state.get("trade_history", []):
+        if t.get("tier") == tier:
+            if float(t.get("net_pnl", 0.0)) > 0:
+                alpha += 1.0
+            else:
+                beta += 1.0
+
+    post_p = alpha / (alpha + beta)
+    prior_p = prior["alpha"] / (prior["alpha"] + prior["beta"])
+    kelly_edge = max(0.05, post_p - ((1.0 - post_p) / b))
+    prior_edge = max(0.05, prior_p - ((1.0 - prior_p) / b))
+
+    adaptive_mult = prior["base_mult"] * float(np.clip(kelly_edge / prior_edge, 0.65, 1.35))
+    return round(post_p, 3), round(adaptive_mult, 3)
+# ==============================================================================
+# v11.0 3-TIER MANIFOLD ENTRY, VRP STRUCTURE & HJB THETA-BURN EXIT ENGINE
+# ==============================================================================
+def evaluate_v11_manifold_signal(
     nifty_15m: pd.DataFrame,
     bnf_15m: pd.DataFrame,
     levels: dict,
     vix: float,
 ) -> dict | None:
-    if len(nifty_15m) < 15 or len(bnf_15m) < 15 or vix > 28.0:
+    if len(nifty_15m) < 20 or len(bnf_15m) < 15 or vix > 28.0:
         return None
 
-    n_close = float(nifty_15m["close"].iloc[-1])
+    n_closes = nifty_15m["close"].to_numpy(dtype=float)
+    b_closes = bnf_15m["close"].to_numpy(dtype=float)
+
+    n_spot = float(n_closes[-1])
     n_prev_low = float(nifty_15m["low"].iloc[-2])
     n_prev_high = float(nifty_15m["high"].iloc[-2])
-    n_ema10 = float(nifty_15m["close"].ewm(span=10, adjust=False).mean().iloc[-1])
-    n_ema21 = float(nifty_15m["close"].ewm(span=21, adjust=False).mean().iloc[-1])
 
-    b_close = float(bnf_15m["close"].iloc[-1])
-    b_ema10 = float(bnf_15m["close"].ewm(span=10, adjust=False).mean().iloc[-1])
+    # Mathematical state estimations
+    k_price, k_vel = run_kalman_filter_2d(n_closes[-30:])
+    b_k_price, b_k_vel = run_kalman_filter_2d(b_closes[-30:])
+    garch_vol = forecast_garch_11_annual_vol(n_closes[-60:])
+    hmm = compute_hmm_regime_probs(n_closes[-40:], garch_vol)
+    hawkes = compute_hawkes_intensity(nifty_15m)
 
+    # Variance Risk Premium (VRP < 0 means IV is cheap vs GARCH forecast)
+    vrp = round(vix - garch_vol, 2)
+    regime_mode = "PHASED_BACKSPREAD" if vrp <= -1.2 else "TREND_ACCEL"
+
+    # Intraday Initial Balance (first 4 x 15m bars today)
     today_str = now_ist().strftime("%Y-%m-%d")
     today_bars = nifty_15m[nifty_15m["timestamp"].astype(str).str.startswith(today_str)]
     ib_bars = today_bars.head(4) if len(today_bars) >= 4 else nifty_15m.tail(4)
     ib_high = float(ib_bars["high"].max())
     ib_low = float(ib_bars["low"].min())
 
-    avwap = float(levels.get("avwap", n_close))
-    poc = float(levels.get("poc", n_close))
+    avwap = float(levels.get("avwap", n_spot))
+    poc = float(levels.get("poc", n_spot))
     vah = float(levels.get("vah", ib_high))
     val = float(levels.get("val", ib_low))
+    ou_z = compute_ou_zscore(n_closes, poc)
 
-    bull_conf = check_institutional_confluence(n_close, "BULLISH", levels)
-    bear_conf = check_institutional_confluence(n_close, "BEARISH", levels)
+    bull_conf = check_institutional_confluence(n_spot, "BULLISH", levels)
+    bear_conf = check_institutional_confluence(n_spot, "BEARISH", levels)
 
-    # TIER 1: Nifty + BankNifty aligned structural breakout (1.00x risk)
-    if n_close > max(ib_high, vah) and n_close > n_ema10 > n_ema21 and b_close > b_ema10 and bull_conf["passed"]:
+    # TIER 1: Kalman + BNF Aligned Breakout + Non-Chop HMM
+    if (
+        n_spot > max(ib_high, vah)
+        and k_vel > 1.2
+        and b_k_vel > 0.0
+        and float(b_closes[-1]) > b_k_price
+        and hmm["chop"] < 0.52
+        and bull_conf["passed"]
+    ):
         return {
             "direction": "BULLISH",
             "tier": "TIER1_CONFLUENCE",
-            "regime_mode": "PHASED_BACKSPREAD" if levels.get("compression_ratio", 1.0) < 0.85 else "TREND_ACCEL",
-            "reason": f"Tier-1 Nifty+BNF Bull Breakout > IBH/VAH ({n_close:.1f}) | {', '.join(bull_conf['matched_levels'][:3])}",
+            "regime_mode": regime_mode,
+            "k_vel": k_vel,
+            "hmm": hmm,
+            "hawkes": hawkes,
+            "vrp": vrp,
+            "reason": f"T1 Kalman+BNF Bull (vel={k_vel:+.1f}, HMM_T={hmm['trend']:.2f}, Hawkes={hawkes:.2f}, VRP={vrp:+.1f})",
         }
 
-    if n_close < min(ib_low, val) and n_close < n_ema10 < n_ema21 and b_close < b_ema10 and bear_conf["passed"]:
+    if (
+        n_spot < min(ib_low, val)
+        and k_vel < -1.2
+        and b_k_vel < 0.0
+        and float(b_closes[-1]) < b_k_price
+        and hmm["chop"] < 0.52
+        and bear_conf["passed"]
+    ):
         return {
             "direction": "BEARISH",
             "tier": "TIER1_CONFLUENCE",
-            "regime_mode": "PHASED_BACKSPREAD" if levels.get("compression_ratio", 1.0) < 0.85 else "TREND_ACCEL",
-            "reason": f"Tier-1 Nifty+BNF Bear Breakdown < IBL/VAL ({n_close:.1f}) | {', '.join(bear_conf['matched_levels'][:3])}",
+            "regime_mode": regime_mode,
+            "k_vel": k_vel,
+            "hmm": hmm,
+            "hawkes": hawkes,
+            "vrp": vrp,
+            "reason": f"T1 Kalman+BNF Bear (vel={k_vel:+.1f}, HMM_T={hmm['trend']:.2f}, Hawkes={hawkes:.2f}, VRP={vrp:+.1f})",
         }
 
-    # TIER 2: Decoupled Solo Nifty Momentum above AVWAP + POC + EMA10 (0.75x risk)
-    if n_close > avwap and n_close > poc and n_close > n_ema10 > n_ema21 and not bull_conf["blocked"]:
+    # TIER 2: Decoupled Solo Nifty Momentum (Blocked if HMM Chop > 0.50 or IV severely overpriced)
+    if (
+        n_spot > max(avwap, poc, k_price)
+        and k_vel > 1.5
+        and hmm["chop"] <= 0.50
+        and vrp <= 3.5
+        and not bull_conf["blocked"]
+    ):
         return {
             "direction": "BULLISH",
             "tier": "TIER2_SOLO",
             "regime_mode": "TREND_ACCEL",
-            "reason": f"Tier-2 Solo Nifty Bull > AVWAP({avwap})+POC({poc})+EMA10",
+            "k_vel": k_vel,
+            "hmm": hmm,
+            "hawkes": hawkes,
+            "vrp": vrp,
+            "reason": f"T2 Solo Kalman Bull > AVWAP+POC (vel={k_vel:+.1f}, HMM_C={hmm['chop']:.2f}, GARCH={garch_vol:.1f})",
         }
 
-    if n_close < avwap and n_close < poc and n_close < n_ema10 < n_ema21 and not bear_conf["blocked"]:
+    if (
+        n_spot < min(avwap, poc, k_price)
+        and k_vel < -1.5
+        and hmm["chop"] <= 0.50
+        and vrp <= 3.5
+        and not bear_conf["blocked"]
+    ):
         return {
             "direction": "BEARISH",
             "tier": "TIER2_SOLO",
             "regime_mode": "TREND_ACCEL",
-            "reason": f"Tier-2 Solo Nifty Bear < AVWAP({avwap})+POC({poc})+EMA10",
+            "k_vel": k_vel,
+            "hmm": hmm,
+            "hawkes": hawkes,
+            "vrp": vrp,
+            "reason": f"T2 Solo Kalman Bear < AVWAP+POC (vel={k_vel:+.1f}, HMM_C={hmm['chop']:.2f}, GARCH={garch_vol:.1f})",
         }
 
-    # TIER 3: Failed IB/VAL or IB/VAH Liquidity Sweep Snapback (0.60x risk)
-    if n_prev_low < min(ib_low, val) and n_close > max(ib_low, val) and n_close > n_ema10 and not bull_conf["blocked"]:
+    # TIER 3: Ornstein-Uhlenbeck Statistical Sweep Snapback
+    if n_prev_low < min(ib_low, val) and n_spot > max(ib_low, val) and k_vel > 0.4 and ou_z > -2.4 and not bull_conf["blocked"]:
         return {
             "direction": "BULLISH",
             "tier": "TIER3_SWEEP",
             "regime_mode": "TREND_ACCEL",
-            "reason": f"Tier-3 Bullish Liquidity Sweep Reclaim > IBL/VAL ({n_close:.1f})",
+            "k_vel": k_vel,
+            "hmm": hmm,
+            "hawkes": hawkes,
+            "vrp": vrp,
+            "reason": f"T3 OU-Sweep Bull Reclaim (OU_Z={ou_z:+.2f}, vel={k_vel:+.1f})",
         }
 
-    if n_prev_high > max(ib_high, vah) and n_close < min(ib_high, vah) and n_close < n_ema10 and not bear_conf["blocked"]:
+    if n_prev_high > max(ib_high, vah) and n_spot < min(ib_high, vah) and k_vel < -0.4 and ou_z < 2.4 and not bear_conf["blocked"]:
         return {
             "direction": "BEARISH",
             "tier": "TIER3_SWEEP",
             "regime_mode": "TREND_ACCEL",
-            "reason": f"Tier-3 Bearish Liquidity Sweep Rejection < IBH/VAH ({n_close:.1f})",
+            "k_vel": k_vel,
+            "hmm": hmm,
+            "hawkes": hawkes,
+            "vrp": vrp,
+            "reason": f"T3 OU-Sweep Bear Rejection (OU_Z={ou_z:+.2f}, vel={k_vel:+.1f})",
         }
 
     return None
 
-# ==============================================================================
-# MULTI-LEG GAMMA/THETA ENTRY, TWO-STAGE PYRAMIDING & VIX-ADAPTIVE EXITS
-# ==============================================================================
 def _fetch_leg_ltps(smart_api: SmartConnect, tokens: list[str]) -> dict[str, float]:
     clean_tokens = [t for t in tokens if t]
     if not clean_tokens:
@@ -219,15 +406,17 @@ def _compute_structure_spread_value(pos: dict, ltps: dict[str, float]) -> float 
 
     return round(p_ltp, 2)
 
-def open_v9_position(state: dict, smart_api: SmartConnect, signal: dict, spot: float, vix: float) -> dict:
+def open_v11_position(state: dict, smart_api: SmartConnect, signal: dict, spot: float, vix: float) -> dict:
     kelly = compute_dynamic_kelly_alloc(state)
     if kelly.get("circuit_breaker") or kelly.get("alloc_frac", 0.0) <= 0:
         return state
 
+    post_p, bayes_mult = get_bayesian_tier_multiplier(state, signal["tier"])
+    hmm_conf_scale = float(np.clip(0.75 + 0.45 * signal["hmm"]["trend"], 0.70, 1.15))
+
     cur_cap = float(state.get("current_capital", 100000.0))
     deployable_cap = min(cur_cap, MAX_DEPLOYMENT_CAP) * kelly["alloc_frac"]
-    tier_mult = TIER_RISK_MULTIPLIERS.get(signal["tier"], 0.75)
-    risk_budget_inr = deployable_cap * kelly["risk_budget_pct"] * tier_mult
+    risk_budget_inr = deployable_cap * kelly["risk_budget_pct"] * bayes_mult * hmm_conf_scale
 
     scrip_df = fetch_scripmaster_df()
     ist_now = now_ist()
@@ -252,6 +441,8 @@ def open_v9_position(state: dict, smart_api: SmartConnect, signal: dict, spot: f
     sl_price = round(entry_price * 0.78, 2)
     struct.update({
         "entry_tier": signal["tier"],
+        "bayes_post_p": post_p,
+        "hawkes_intensity": signal["hawkes"],
         "reason": signal["reason"],
         "entry_time": ist_now.strftime("%H:%M:%S IST"),
         "entry_spot": round(spot, 2),
@@ -268,14 +459,14 @@ def open_v9_position(state: dict, smart_api: SmartConnect, signal: dict, spot: f
     s_sym = struct["secondary_leg"]["symbol"] if struct.get("secondary_lots", 0) > 0 else "None"
     send_telegram_alert(
         f"ENTRY [{STRATEGY_VERSION}] - Day {state.get('forward_test_day', 5)}/180\n"
-        f"Tier: {signal['tier']} | Structure: {struct['structure_type']}\n"
+        f"Tier: {signal['tier']} (Bayes P={post_p:.2f}) | Structure: {struct['structure_type']}\n"
         f"Primary: {p_sym} ({struct['primary_lots']} lots) | Secondary: {s_sym} ({struct['secondary_lots']} lots)\n"
-        f"Entry Spread: Rs.{entry_price:.2f} | Hard SL: Rs.{sl_price:.2f} | Cap Deployed: Rs.{struct['capital_deployed']:,.2f}\n"
-        f"Trigger: {signal['reason']}"
+        f"Spread: Rs.{entry_price:.2f} | Hard SL: Rs.{sl_price:.2f} | Cap: Rs.{struct['capital_deployed']:,.2f}\n"
+        f"Signal: {signal['reason']}"
     )
     return state
 
-def close_v9_position(state: dict, exit_price: float, reason: str, spot: float) -> dict:
+def close_v11_position(state: dict, exit_price: float, reason: str, spot: float) -> dict:
     pos = state.get("active_position")
     if not pos:
         return state
@@ -296,48 +487,14 @@ def close_v9_position(state: dict, exit_price: float, reason: str, spot: float) 
     )
     net_pnl = round(gross_pnl - charges, 2)
     pnl_pct = round(((exit_price - entry_price) / max(entry_price, 0.05)) * 100.0, 2)
-
-    cur_cap = round(float(state.get("current_capital", 100000.0)) + net_pnl, 2)
-    peak_cap = max(float(state.get("peak_capital", 100000.0)), cur_cap)
-    dd_pct = round(((peak_cap - cur_cap) / max(peak_cap, 1.0)) * 100.0, 2)
-
-    state["current_capital"] = cur_cap
-    state["peak_capital"] = peak_cap
-    state["max_drawdown_pct"] = max(float(state.get("max_drawdown_pct", 0.0)), dd_pct)
-    state["daily_pnl_inr"] = round(float(state.get("daily_pnl_inr", 0.0)) + net_pnl, 2)
-    state["loss_streak"] = 0 if net_pnl > 0 else int(state.get("loss_streak", 0)) + 1
-
-    if state["daily_pnl_inr"] <= -(float(state.get("initial_capital", 100000.0)) * 0.06):
-        state["halted_today"] = True
-
-    state.setdefault("trade_history", []).append({
-        "date": now_ist().strftime("%Y-%m-%d"),
-        "day": state.get("forward_test_day", 5),
-        "tier": pos.get("entry_tier", "TIER1_CONFLUENCE"),
-        "structure": pos["structure_type"],
-        "direction": pos["direction"],
-        "entry_price": entry_price,
-        "exit_price": exit_price,
-        "pyramid_stage": pos.get("pyramid_stage", 0),
-        "gross_pnl": round(gross_pnl, 2),
-        "charges": charges,
-        "net_pnl": net_pnl,
-        "pnl_pct": pnl_pct,
-        "exit_reason": reason,
-        "capital_after": cur_cap,
-    })
-    state["active_position"] = None
-
-    send_telegram_alert(
-        f"EXIT [{STRATEGY_VERSION}] - Day {state.get('forward_test_day', 5)}/180\n"
-        f"Structure: {pos['structure_type']} ({pos.get('entry_tier')}) | Stage: {pos.get('pyramid_stage', 0)}\n"
-        f"Spread: Rs.{entry_price:.2f} -> Rs.{exit_price:.2f} ({pnl_pct:+.2f}%)\n"
-        f"Net P&L: Rs.{net_pnl:+,.2f} (Charges: Rs.{charges:.2f}) | Reason: {reason}\n"
-        f"Equity: Rs.{cur_cap:,.2f} | Max DD: {state['max_drawdown_pct']:.2f}%"
-    )
-    return state
-
-def manage_v9_position(state: dict, smart_api: SmartConnect, spot: float, vix: float, atr14: float) -> dict:
+def manage_v11_position(
+    state: dict,
+    smart_api: SmartConnect,
+    spot: float,
+    vix: float,
+    atr14: float,
+    k_vel: float,
+) -> dict:
     pos = state.get("active_position")
     if not pos:
         return state
@@ -354,7 +511,7 @@ def manage_v9_position(state: dict, smart_api: SmartConnect, spot: float, vix: f
 
     # 1. Mandatory 3:15 PM IST EOD Square-Off
     if (ist_now.hour == 15 and ist_now.minute >= 15) or ist_now.hour > 15:
-        return close_v9_position(state, cur_spread, "EOD 15:15 IST Square-Off", spot)
+        return close_v11_position(state, cur_spread, "EOD 15:15 IST Square-Off", spot)
 
     if cur_spread > float(pos["peak_price"]):
         pos["peak_price"] = cur_spread
@@ -362,7 +519,13 @@ def manage_v9_position(state: dict, smart_api: SmartConnect, spot: float, vix: f
     entry_price = float(pos["entry_price"])
     gain_pct = (cur_spread - entry_price) / max(entry_price, 0.05)
 
-    # 2. Two-Stage Convexity Pyramiding (+18% Stage 1, +45% Stage 2) before 14:45 IST
+    # 2. HJB Optimal Stopping / Afternoon Theta-Burn Exit (after 13:45 IST if Kalman drift stalls)
+    after_theta_inflection = (ist_now.hour == 13 and ist_now.minute >= 45) or ist_now.hour >= 14
+    directional_vel = k_vel if pos["direction"] == "BULLISH" else -k_vel
+    if after_theta_inflection and 0.04 <= gain_pct <= 0.14 and directional_vel < 0.25:
+        return close_v11_position(state, cur_spread, "HJB Theta-Burn Optimal Exit (Drift Stalled)", spot)
+
+    # 3. Two-Stage Convexity Pyramiding (+18% Stage 1, +45% Stage 2) before 14:45 IST
     before_cutoff = (ist_now.hour < 14) or (ist_now.hour == 14 and ist_now.minute < 45)
     if before_cutoff and pos["structure_type"] == "TREND_ACCEL_ATM_OTM":
         if pos.get("pyramid_stage", 0) == 0 and gain_pct >= 0.18:
@@ -396,7 +559,7 @@ def manage_v9_position(state: dict, smart_api: SmartConnect, spot: float, vix: f
                 f"Added +{add_p} primary lots | New Avg: Rs.{pos['entry_price']:.2f} | SL Locked: Rs.{pos['sl_price']:.2f}"
             )
 
-    # 3. VIX-Adaptive ATR Trailing Stop
+    # 4. VIX-Adaptive ATR Trailing Stop
     if gain_pct >= 0.12:
         atr_mult = 2.10 if vix > 17.0 else 1.60
         trail_dist = max(entry_price * 0.10, (atr14 / 6.0) * 0.55 * atr_mult)
@@ -406,6 +569,10 @@ def manage_v9_position(state: dict, smart_api: SmartConnect, spot: float, vix: f
 
     if cur_spread <= float(pos["sl_price"]):
         reason = "Trailing Profit Stop Hit" if float(pos["sl_price"]) >= float(pos["entry_price"]) else "Hard Stop-Loss Hit"
+        return close_v11_position(state, cur_spread, reason, spot)
+
+    state["active_position"] = pos
+    return state
 # ==============================================================================
 # SEBI CAS DAILY SCORECARD, WEEKLY GEMINI AUDIT & MAIN LOOP
 # ==============================================================================
@@ -474,6 +641,7 @@ def run_bot() -> None:
         return
 
     state = load_state()
+    state["strategy_version"] = STRATEGY_VERSION
 
     if run_mode == "PING":
         send_telegram_alert(
@@ -484,7 +652,6 @@ def run_bot() -> None:
         save_state(state)
         return
 
-    # Roll forward new trading session
     cache = state.setdefault("daily_cache", {})
     if cache.get("active_date") != today_str:
         if cache.get("active_date"):
@@ -514,12 +681,13 @@ def run_bot() -> None:
     levels = compute_institutional_levels(nifty_daily)
     spot = float(nifty_15m["close"].iloc[-1])
     atr14 = float(levels.get("atr14", 150.0))
+    _, k_vel = run_kalman_filter_2d(nifty_15m["close"].to_numpy(dtype=float)[-30:])
 
     # 1. Manage existing open position
     if state.get("active_position"):
-        state = manage_v9_position(state, smart_api, spot, vix, atr14)
+        state = manage_v11_position(state, smart_api, spot, vix, atr14, k_vel)
 
-    # 2. Evaluate new v9.0 entry between 09:30 IST and 14:40 IST
+    # 2. Evaluate new v11.0 manifold entry between 09:30 IST and 14:40 IST
     in_entry_window = (
         (ist_now.hour == 9 and ist_now.minute >= 30)
         or (10 <= ist_now.hour <= 13)
@@ -532,9 +700,9 @@ def run_bot() -> None:
         and int(state.get("cooldown_sessions_left", 0)) == 0
         and int(cache.get("trades_today", 0)) < 3
     ):
-        signal = evaluate_v9_entry_signal(nifty_15m, bnf_15m, levels, vix)
+        signal = evaluate_v11_manifold_signal(nifty_15m, bnf_15m, levels, vix)
         if signal:
-            state = open_v9_position(state, smart_api, signal, spot, vix)
+            state = open_v11_position(state, smart_api, signal, spot, vix)
             if state.get("active_position"):
                 cache["trades_today"] = int(cache.get("trades_today", 0)) + 1
 
@@ -552,3 +720,5 @@ if __name__ == "__main__":
         print(err_trace)
         send_telegram_alert(f"BOT RUNTIME ERROR [{STRATEGY_VERSION}]\n{exc}")
         raise
+
+
