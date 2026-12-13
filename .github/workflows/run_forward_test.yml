@@ -1,4 +1,4 @@
-name: Nifty 50 180-Day Paper Forward Test (v9.0)
+name: Nifty 50 180-Day Paper Forward Test (v11.0-Apex-Manifold)
 
 on:
   schedule:
@@ -20,9 +20,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: nifty-forward-test
+  cancel-in-progress: false
+
 jobs:
   forward-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout Repository
@@ -51,16 +56,17 @@ jobs:
           RUN_MODE: ${{ github.event.inputs.run_mode || 'SCHEDULED' }}
         run: |
           if [ "$RUN_MODE" = "STRESS_TEST" ]; then
-            python stress_test_v9.py
+            python -u stress_test_v11.py
           else
-            python nifty_github_test.py
+            python -u nifty_github_test.py
           fi
 
       - name: Commit Updated State
         if: ${{ github.event.inputs.run_mode != 'STRESS_TEST' }}
         run: |
-          git config --local user.email "github-actions[bot]@https://github.com"
+          git config --local user.email "41898282+github-actions[bot]@https://github.com"
           git config --local user.name "github-actions[bot]"
           git add state.json
           git diff --staged --quiet || git commit -m "chore: update state.json [skip ci]"
+          git pull --rebase origin main
           git push
