@@ -1,20 +1,17 @@
 import os
 import math
 import time
-import json
-import random
 from datetime import datetime, timezone, timedelta
 import numpy as np
 import requests
 
 # ==============================================================================
-# v11.0-Apex-Manifold Stress Test Benchmark (Part 1 of 2)
+# v11.0-Apex-Manifold Stress Test Benchmark (Part 1 of 3)
 # 10-Year Multi-Regime Nifty 50 Simulation + 5,000-Path 180-Day Monte Carlo
 # ==============================================================================
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
-# Core Portfolio & NSE Nifty 50 F&O Constraints (Matched to bot_helpers.py)
 INITIAL_CAPITAL = 100_000.0
 MAX_CAPITAL_CAP = 5_000_000.0
 NIFTY_LOT_SIZE = 65
@@ -30,61 +27,44 @@ def send_telegram_report(text: str) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
-        print("[Telegram] Credentials not set; printing summary to stdout only.")
+        print("[Telegram] Credentials missing in environment.")
         return
 
-    url = "https://telegram.org" + "/bot" + token + "/sendMessage"
-
+    api_url = "https://api." + "telegram.org/bot" + token + "/sendMessage"
     try:
         resp = requests.post(
-            url,
+            api_url,
             json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"},
             timeout=15,
         )
         if resp.status_code != 200:
-            requests.post(url, json={"chat_id": chat_id, "text": text}, timeout=15)
+            print(f"[Telegram] Markdown fallback (status {resp.status_code}): {resp.text}")
+            resp2 = requests.post(
+                api_url,
+                json={"chat_id": chat_id, "text": text},
+                timeout=15,
+            )
+            print(f"[Telegram] Plain-text status: {resp2.status_code}")
+        else:
+            print("[Telegram] Report delivered successfully.")
     except Exception as exc:
-        print(f"[Telegram] Send warning: {exc}")
+        print(f"[Telegram] Send error: {exc}")
 
-
-# ==============================================================================
-# 1. Exact Indian NSE F&O Statutory Charges & Slippage Model
-# ==============================================================================
 
 def compute_indian_fo_charges(
     buy_turnover: float,
     sell_turnover: float,
     is_option: bool = True,
 ) -> float:
-    """
-    Computes exact NSE F&O statutory round-trip charges (INR):
-    - Brokerage: Rs.20 per executed order (flat discount broker model)
-    - STT: 0.10% on option sell premium (post-Budget 2024/2025 revision)
-    - NSE Transaction Charges: 0.03503% on option premium turnover
-    - SEBI Turnover Fee: Rs.10 per crore (0.0001%)
-    - Stamp Duty: 0.003% on buy side only
-    - GST: 18% on (Brokerage + NSE Transaction + SEBI Fee)
-    """
+    """Computes exact NSE F&O statutory round-trip charges in INR."""
     total_turnover = buy_turnover + sell_turnover
-    brokerage = 40.0  # Rs.20 buy + Rs.20 sell
+    brokerage = 40.0
     stt = sell_turnover * (0.0010 if is_option else 0.0002)
     nse_txn = total_turnover * 0.0003503
     sebi_fee = total_turnover * 0.000001
     stamp_duty = buy_turnover * 0.00003
     gst = 0.18 * (brokerage + nse_txn + sebi_fee)
     return round(brokerage + stt + nse_txn + sebi_fee + stamp_duty + gst, 2)
-
-
-# ==============================================================================
-# 2. Vectorized Black-Scholes Pricing & Gamma / |Theta| Greeks
-# ==============================================================================
-
-def _norm_cdf(x: np.ndarray) -> np.ndarray:
-    return 0.5 * (1.0 + np.vectorize(math.erf)(x / math.sqrt(2.0)))
-
-
-def _norm_pdf(x: np.ndarray) -> np.ndarray:
-    return np.exp(-0.5 * x * x) / math.sqrt(2.0 * math.pi)
 
 
 def bs_option_metrics(
@@ -94,7 +74,7 @@ def bs_option_metrics(
     iv: float,
     option_type: str = "CE",
 ) -> dict:
-    """Returns Black-Scholes price, delta, gamma, theta (daily), and Gamma/|Theta|."""
+    """Returns Black-Scholes price, delta, gamma, daily theta, and Gamma/|Theta|."""
     t = max(dte_days / 365.0, 1e-5)
     sigma = max(iv, 0.05)
     sqrt_t = math.sqrt(t)
@@ -133,10 +113,8 @@ def bs_option_metrics(
         "theta": theta_daily,
         "gamma_theta_ratio": gamma_theta_ratio,
     }
-
-
 # ==============================================================================
-# 3. v11.0-Apex-Manifold Signal, Structure Selector & Dynamic Kelly Sizing
+# v11.0-Apex-Manifold Stress Test Benchmark (Part 2 of 3)
 # ==============================================================================
 
 def select_v11_structure(
@@ -147,18 +125,12 @@ def select_v11_structure(
     hawkes_intensity: float,
     hmm_state: int,
 ) -> dict:
-    """
-    Mirrors v11.0-Apex-Manifold structure selection:
-    - Live VIX Variance Risk Premium (VRP = VIX - Realized Vol)
-    - 3-State HMM: 0 = Low-Vol Mean-Reverting, 1 = Trending Expansion, 2 = Tail Stress
-    - Returns structure ('PHASED_1X2_BACKSPREAD' vs 'TREND_ACCEL_ATM_OTM') + unit premium
-    """
+    """Selects PHASED_1X2_BACKSPREAD vs TREND_ACCEL_ATM_OTM via live VRP & HMM."""
     iv = max(india_vix / 100.0, 0.08)
     vrp = india_vix - (realized_vol * 100.0)
     atm_strike = round(spot / 50.0) * 50.0
     otm_strike = atm_strike + 150.0
 
-    # High VRP or tail stress -> Phased 1x2 Backspread (sells rich ATM, buys 2x OTM convexity)
     if vrp > 2.2 or hmm_state == 2 or abs(ou_zscore) > 1.85:
         structure = "PHASED_1X2_BACKSPREAD"
         atm = bs_option_metrics(spot, atm_strike, 4.0, iv, "CE")
@@ -168,7 +140,6 @@ def select_v11_structure(
         win_prob_base = 0.44 if hmm_state == 2 else 0.47
         payoff_mult = 2.65
     else:
-        # Clean trend acceleration with low/moderate VRP -> ATM/OTM directional debit spread
         structure = "TREND_ACCEL_ATM_OTM"
         atm = bs_option_metrics(spot, atm_strike, 4.0, iv, "CE")
         otm = bs_option_metrics(spot, otm_strike, 4.0, iv * 1.02, "CE")
@@ -194,11 +165,7 @@ def compute_dynamic_kelly_lots(
     payoff_mult: float,
     unit_debit: float,
 ) -> int:
-    """
-    Mirrors bot_helpers.py dynamic Kelly drawdown brake + Rs.50,00,000 cap:
-    - Fractional Kelly (0.28x) scaled down progressively as drawdown increases
-    - Hard throttle above 12% drawdown; recovery mode above 18% drawdown
-    """
+    """Applies dynamic Kelly drawdown brakes and Rs.50,00,000 deployment cap."""
     deployable_equity = min(equity, MAX_CAPITAL_CAP)
     dd = max(0.0, (peak_equity - equity) / max(peak_equity, 1.0))
 
@@ -211,7 +178,6 @@ def compute_dynamic_kelly_lots(
     else:
         dd_brake = 1.00
 
-    # Classic Kelly fraction: f* = (p*b - q) / b
     q = 1.0 - win_prob
     raw_kelly = max(0.0, (win_prob * payoff_mult - q) / max(payoff_mult, 0.1))
     fractional_kelly = min(raw_kelly * 0.28 * dd_brake, 0.14)
@@ -220,17 +186,10 @@ def compute_dynamic_kelly_lots(
     cost_per_lot = unit_debit * NIFTY_LOT_SIZE
     lots = int(risk_budget // max(cost_per_lot, 1.0))
     return max(1, min(lots, MAX_LOTS_PER_TRADE))
-# ==============================================================================
-# 4. Multi-Regime Nifty 50 + India VIX Path Generator (GARCH + 3-State HMM + OU)
-# ==============================================================================
+
 
 def generate_regime_market_path(n_days: int, seed: int) -> dict:
-    """
-    Simulates realistic NSE Nifty 50 & India VIX trajectories across 3 HMM states:
-    - State 0: Low-Vol Mean-Reverting (VIX ~11-14, annualized vol ~11.5%)
-    - State 1: Trending Expansion (VIX ~15-20, annualized vol ~16.5%)
-    - State 2: Tail / Crisis Shock (VIX ~24-42, annualized vol ~31.0%, fat-tail jumps)
-    """
+    """Simulates Nifty 50 & India VIX across 3 HMM states with GARCH(1,1) volatility."""
     rng = np.random.default_rng(seed)
 
     trans = np.array([
@@ -290,10 +249,8 @@ def generate_regime_market_path(n_days: int, seed: int) -> dict:
         "hawkes": hawkes,
         "states": states,
     }
-
-
 # ==============================================================================
-# 5. Single Path Simulation (Two-Stage Pyramiding + HJB Exit + Bayesian Filter)
+# v11.0-Apex-Manifold Stress Test Benchmark (Part 3 of 3)
 # ==============================================================================
 
 def simulate_v11_equity_curve(
@@ -301,13 +258,7 @@ def simulate_v11_equity_curve(
     start_capital: float = INITIAL_CAPITAL,
     rng_seed: int = 42,
 ) -> dict:
-    """
-    Simulates v11.0-Apex-Manifold execution over a daily path:
-    - Bayesian Beta-Binomial posterior win-rate gate
-    - Two-stage +18% / +45% winner pyramiding
-    - HJB afternoon theta-burn optimal exit
-    - Exact NSE F&O statutory charges + 0.8% bid-ask slippage
-    """
+    """Simulates v11.0 execution with Bayesian gate, pyramiding, and HJB exit."""
     rng = np.random.default_rng(rng_seed)
     n_days = len(market["spot"])
 
@@ -394,17 +345,12 @@ def simulate_v11_equity_curve(
     }
 
 
-# ==============================================================================
-# 6. Full Benchmark Orchestrator (10-Year Historical + 5,000-Path 180-Day MC)
-# ==============================================================================
-
 def run_full_stress_benchmark() -> None:
     t0 = time.time()
     now_ist = datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST")
     print(f"=== v11.0-Apex-Manifold Stress Test Started [{now_ist}] ===")
     print(f"Config: Start=Rs.{INITIAL_CAPITAL:,.0f} | Cap=Rs.{MAX_CAPITAL_CAP:,.0f} | Lot={NIFTY_LOT_SIZE}")
 
-    # 1. 10-Year Multi-Regime Stress Test (2,520 trading days)
     ten_yr_market = generate_regime_market_path(TEN_YEAR_DAYS, seed=20261214)
     ten_yr_res = simulate_v11_equity_curve(ten_yr_market, start_capital=INITIAL_CAPITAL, rng_seed=101)
     cagr_10y = ((ten_yr_res["final_equity"] / INITIAL_CAPITAL) ** (1.0 / 10.0) - 1.0) * 100.0
@@ -414,7 +360,6 @@ def run_full_stress_benchmark() -> None:
     print(f"Max Drawdown    : {ten_yr_res['max_dd_pct']:.2f}% | Win Rate: {ten_yr_res['win_rate_pct']:.2f}%")
     print(f"Total Trades    : {ten_yr_res['trades']} | F&O Taxes/Fees: Rs.{ten_yr_res['total_charges']:,.2f}")
 
-    # 2. 5,000-Path 180-Day Monte Carlo Forward Distribution
     mc_finals = np.zeros(MC_PATHS)
     mc_dds = np.zeros(MC_PATHS)
     mc_win_rates = np.zeros(MC_PATHS)
@@ -451,21 +396,7 @@ def run_full_stress_benchmark() -> None:
         f"- Profit Prob: {profit_prob:.1f}% | Ruin Prob: {ruin_prob:.2f}%\n"
         f"[Completed in {elapsed:.1f}s | {now_ist}]"
     )
-
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-    if token and chat_id:
-        api_url = "https://telegram.org" + "/bot" + token + "/sendMessage"
-        try:
-            r = requests.post(
-                api_url,
-                json={"chat_id": chat_id, "text": tg_msg, "parse_mode": "Markdown"},
-                timeout=15,
-            )
-            if r.status_code != 200:
-                requests.post(api_url, json={"chat_id": chat_id, "text": tg_msg}, timeout=15)
-        except Exception as exc:
-            print(f"[Telegram] Warning: {exc}")
+    send_telegram_report(tg_msg)
 
 
 if __name__ == "__main__":
