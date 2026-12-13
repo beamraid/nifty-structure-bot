@@ -33,7 +33,8 @@ def send_telegram_report(text: str) -> None:
         print("[Telegram] Credentials not set; printing summary to stdout only.")
         return
 
-    url = f"https://telegram.org{token}/sendMessage"
+    url = "https://telegram.org" + "/bot" + token + "/sendMessage"
+
     try:
         resp = requests.post(
             url,
@@ -454,7 +455,7 @@ def run_full_stress_benchmark() -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if token and chat_id:
-        api_url = f"https://telegram.org{token}/sendMessage"
+        api_url = "https://telegram.org" + "/bot" + token + "/sendMessage"
         try:
             r = requests.post(
                 api_url,
