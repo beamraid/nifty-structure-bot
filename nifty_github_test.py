@@ -226,6 +226,7 @@ def get_bayesian_tier_multiplier(state: dict, tier: str) -> tuple[float, float]:
 
     adaptive_mult = prior["base_mult"] * float(np.clip(kelly_edge / prior_edge, 0.65, 1.35))
     return round(post_p, 3), round(adaptive_mult, 3)
+
 # ==============================================================================
 # v11.0 3-TIER MANIFOLD ENTRY, VRP STRUCTURE & HJB THETA-BURN EXIT ENGINE
 # ==============================================================================
@@ -487,6 +488,7 @@ def close_v11_position(state: dict, exit_price: float, reason: str, spot: float)
     )
     net_pnl = round(gross_pnl - charges, 2)
     pnl_pct = round(((exit_price - entry_price) / max(entry_price, 0.05)) * 100.0, 2)
+
 def manage_v11_position(
     state: dict,
     smart_api: SmartConnect,
@@ -720,5 +722,3 @@ if __name__ == "__main__":
         print(err_trace)
         send_telegram_alert(f"BOT RUNTIME ERROR [{STRATEGY_VERSION}]\n{exc}")
         raise
-
-
