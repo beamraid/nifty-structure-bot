@@ -10,12 +10,12 @@ on:
       run_mode:
         description: 'Select execution mode'
         required: true
-        default: 'PING'
+        default: 'SCHEDULED'
         type: choice
         options:
+          - SCHEDULED
           - PING
           - STRESS_TEST
-          - SCHEDULED
 
 permissions:
   contents: write
