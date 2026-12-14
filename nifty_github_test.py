@@ -62,13 +62,11 @@ def connect_smartapi() -> SmartConnect | None:
         if not session or not session.get("status"):
             print(f"[SMARTAPI] Login rejected: {session}")
             return None
-        time.sleep(0.85)
+        time.sleep(1.0)
         return obj
     except Exception as e:
         print(f"[SMARTAPI_ERR] {e}")
         return None
-
-
 def fetch_candles(smart_api: SmartConnect, token: str, interval: str, days_back: int, max_retries: int = 4) -> pd.DataFrame:
     ist_now = now_ist()
     from_dt = (ist_now - timedelta(days=days_back)).strftime("%Y-%m-%d 09:15")
@@ -82,7 +80,7 @@ def fetch_candles(smart_api: SmartConnect, token: str, interval: str, days_back:
     }
 
     for attempt in range(1, max_retries + 1):
-        time.sleep(0.65 + random.uniform(0.05, 0.30))
+        time.sleep(1.2 + random.uniform(0.2, 0.6))
         try:
             resp = smart_api.getCandleData(params)
             if resp and resp.get("status") and resp.get("data"):
@@ -96,27 +94,30 @@ def fetch_candles(smart_api: SmartConnect, token: str, interval: str, days_back:
             print(f"[CANDLE_ERR {attempt}/{max_retries}] token={token} interval={interval} err={e}")
 
         if attempt < max_retries:
-            backoff = (1.5 * (2 ** (attempt - 1))) + random.uniform(0.2, 0.6)
+            backoff = (2.5 * (2 ** (attempt - 1))) + random.uniform(0.3, 0.9)
             time.sleep(backoff)
 
     return pd.DataFrame()
 
-
-def fetch_india_vix(smart_api: SmartConnect, max_retries: int = 3) -> float:
+def fetch_nse_index_ltps(smart_api: SmartConnect, max_retries: int = 3) -> dict[str, float]:
+    """Fetch Nifty 50, Bank Nifty, and India VIX in a single MarketData LTP call."""
+    tokens = [NIFTY_TOKEN, BANKNIFTY_TOKEN, INDIA_VIX_TOKEN]
     for attempt in range(1, max_retries + 1):
-        time.sleep(0.45 + random.uniform(0.05, 0.20))
+        time.sleep(0.6 + random.uniform(0.1, 0.3))
         try:
-            resp = smart_api.getMarketData("LTP", {"NSE": [INDIA_VIX_TOKEN]})
+            resp = smart_api.getMarketData("LTP", {"NSE": tokens})
             fetched = resp.get("data", {}).get("fetched", []) if resp else []
             if fetched:
-                return float(fetched[0]["ltp"])
+                return {str(item["symbolToken"]): float(item["ltp"]) for item in fetched}
         except Exception as e:
-            print(f"[VIX_ERR {attempt}/{max_retries}] {e}")
+            print(f"[INDEX_LTP_ERR {attempt}/{max_retries}] {e}")
         if attempt < max_retries:
-            time.sleep(1.0 * attempt)
-    return 14.5
+            time.sleep(1.5 * attempt)
+    return {}
 
-
+def fetch_india_vix(smart_api: SmartConnect) -> float:
+    ltps = fetch_nse_index_ltps(smart_api)
+    return ltps.get(INDIA_VIX_TOKEN, 14.5)
 # ==============================================================================
 # v11.0 PURE-NUMPY MATHEMATICAL STATE ESTIMATORS
 # ==============================================================================
@@ -143,7 +144,6 @@ def run_kalman_filter_2d(prices: np.ndarray) -> tuple[float, float]:
 
     return round(float(x[0]), 2), round(float(x[1]), 4)
 
-
 def forecast_garch_11_annual_vol(closes: np.ndarray) -> float:
     """GARCH(1,1) conditional variance forecast converted to annualized % volatility."""
     if len(closes) < 20:
@@ -161,7 +161,6 @@ def forecast_garch_11_annual_vol(closes: np.ndarray) -> float:
 
     ann_vol = math.sqrt(max(sigma2, 1e-6) * 6300.0)
     return round(float(np.clip(ann_vol, 6.0, 65.0)), 2)
-
 
 def compute_hmm_regime_probs(closes: np.ndarray, garch_vol: float) -> dict[str, float]:
     """3-State Hidden Markov Model forward filter: State 0=Trend, 1=Chop, 2=Panic."""
@@ -193,7 +192,6 @@ def compute_hmm_regime_probs(closes: np.ndarray, garch_vol: float) -> dict[str, 
         "panic": round(float(pi[2]), 3),
     }
 
-
 def compute_ou_zscore(closes: np.ndarray, anchor_mean: float) -> float:
     """Ornstein-Uhlenbeck mean-reversion z-score around institutional anchor."""
     if len(closes) < 12:
@@ -201,8 +199,6 @@ def compute_ou_zscore(closes: np.ndarray, anchor_mean: float) -> float:
     window = closes[-20:]
     std_eq = max(float(np.std(window)), 5.0)
     return round((float(closes[-1]) - anchor_mean) / std_eq, 3)
-
-
 def compute_hawkes_intensity(df_15m: pd.DataFrame) -> float:
     """Hawkes self-exciting order-flow intensity lambda(t) from range/volume shocks."""
     if len(df_15m) < 10:
@@ -225,7 +221,6 @@ def compute_hawkes_intensity(df_15m: pd.DataFrame) -> float:
 
     return round(float(intensity), 3)
 
-
 def get_bayesian_tier_multiplier(state: dict, tier: str) -> tuple[float, float]:
     """Updates Beta-Binomial posterior win probability from live trade_history."""
     prior = BAYESIAN_PRIORS.get(tier, BAYESIAN_PRIORS["TIER2_SOLO"])
@@ -247,7 +242,6 @@ def get_bayesian_tier_multiplier(state: dict, tier: str) -> tuple[float, float]:
 
     adaptive_mult = prior["base_mult"] * float(np.clip(kelly_edge / prior_edge, 0.65, 1.35))
     return round(post_p, 3), round(adaptive_mult, 3)
-
 
 # ==============================================================================
 # v11.0 3-TIER MANIFOLD ENTRY & VRP STRUCTURE SELECTOR
@@ -274,11 +268,9 @@ def evaluate_v11_manifold_signal(
     hmm = compute_hmm_regime_probs(n_closes[-40:], garch_vol)
     hawkes = compute_hawkes_intensity(nifty_15m)
 
-    # Variance Risk Premium (VRP < 0 means IV is cheap vs GARCH forecast)
     vrp = round(vix - garch_vol, 2)
     regime_mode = "PHASED_BACKSPREAD" if vrp <= -1.2 else "TREND_ACCEL"
 
-    # Intraday Initial Balance (first 4 x 15m bars today)
     today_str = now_ist().strftime("%Y-%m-%d")
     today_bars = nifty_15m[nifty_15m["timestamp"].astype(str).str.startswith(today_str)]
     ib_bars = today_bars.head(4) if len(today_bars) >= 4 else nifty_15m.tail(4)
@@ -293,7 +285,6 @@ def evaluate_v11_manifold_signal(
 
     bull_conf = check_institutional_confluence(n_spot, "BULLISH", levels)
     bear_conf = check_institutional_confluence(n_spot, "BEARISH", levels)
-
     # TIER 1: Kalman + BNF Aligned Breakout + Non-Chop HMM
     if (
         n_spot > max(ib_high, vah)
@@ -397,7 +388,6 @@ def evaluate_v11_manifold_signal(
 
     return None
 
-
 # ==============================================================================
 # v11.0 POSITION OPENING, VALUATION & CLOSING ENGINE
 # ==============================================================================
@@ -406,7 +396,7 @@ def _fetch_leg_ltps(smart_api: SmartConnect, tokens: list[str], max_retries: int
     if not clean_tokens:
         return {}
     for attempt in range(1, max_retries + 1):
-        time.sleep(0.45 + random.uniform(0.05, 0.20))
+        time.sleep(0.55 + random.uniform(0.05, 0.25))
         try:
             resp = smart_api.getMarketData("LTP", {"NFO": clean_tokens})
             fetched = resp.get("data", {}).get("fetched", []) if resp else []
@@ -415,9 +405,8 @@ def _fetch_leg_ltps(smart_api: SmartConnect, tokens: list[str], max_retries: int
         except Exception as e:
             print(f"[LEG_LTP_ERR {attempt}/{max_retries}] {e}")
         if attempt < max_retries:
-            time.sleep(1.0 * attempt)
+            time.sleep(1.2 * attempt)
     return {}
-
 
 def _compute_structure_spread_value(pos: dict, ltps: dict[str, float]) -> float | None:
     p_leg = pos["primary_leg"]
@@ -425,6 +414,7 @@ def _compute_structure_spread_value(pos: dict, ltps: dict[str, float]) -> float 
     p_ltp = ltps.get(str(p_leg["token"]))
     if p_ltp is None or p_ltp <= 0:
         return None
+
     if pos["structure_type"] == "PHASED_1X2_BACKSPREAD":
         s_ltp = ltps.get(str(s_leg.get("token")))
         if s_ltp is None:
@@ -436,7 +426,6 @@ def _compute_structure_spread_value(pos: dict, ltps: dict[str, float]) -> float 
         return round(p_ltp + s_ltp, 2)
 
     return round(p_ltp, 2)
-
 
 def open_v11_position(state: dict, smart_api: SmartConnect, signal: dict, spot: float, vix: float) -> dict:
     kelly = compute_dynamic_kelly_alloc(state)
@@ -498,7 +487,6 @@ def open_v11_position(state: dict, smart_api: SmartConnect, signal: dict, spot: 
     )
     return state
 
-
 def close_v11_position(state: dict, exit_price: float, reason: str, spot: float) -> dict:
     pos = state.get("active_position")
     if not pos:
@@ -551,10 +539,6 @@ def close_v11_position(state: dict, exit_price: float, reason: str, spot: float)
     )
     return state
 
-
-# ==============================================================================
-# v11.0 POSITION MANAGEMENT, HJB EXIT & MAIN ORCHESTRATOR
-# ==============================================================================
 def manage_v11_position(
     state: dict,
     smart_api: SmartConnect,
@@ -577,7 +561,6 @@ def manage_v11_position(
     if cur_spread is None:
         return state
 
-    # 1. Mandatory 3:15 PM IST EOD Square-Off
     if (ist_now.hour == 15 and ist_now.minute >= 15) or ist_now.hour > 15:
         return close_v11_position(state, cur_spread, "EOD 15:15 IST Square-Off", spot)
 
@@ -587,13 +570,11 @@ def manage_v11_position(
     entry_price = float(pos["entry_price"])
     gain_pct = (cur_spread - entry_price) / max(entry_price, 0.05)
 
-    # 2. HJB Optimal Stopping / Afternoon Theta-Burn Exit (after 13:45 IST if Kalman drift stalls)
     after_theta_inflection = (ist_now.hour == 13 and ist_now.minute >= 45) or ist_now.hour >= 14
     directional_vel = k_vel if pos["direction"] == "BULLISH" else -k_vel
     if after_theta_inflection and 0.04 <= gain_pct <= 0.14 and directional_vel < 0.25:
         return close_v11_position(state, cur_spread, "HJB Theta-Burn Optimal Exit (Drift Stalled)", spot)
 
-    # 3. Two-Stage Convexity Pyramiding (+18% Stage 1, +45% Stage 2) before 14:45 IST
     before_cutoff = (ist_now.hour < 14) or (ist_now.hour == 14 and ist_now.minute < 45)
     if before_cutoff and pos["structure_type"] == "TREND_ACCEL_ATM_OTM":
         if pos.get("pyramid_stage", 0) == 0 and gain_pct >= 0.18:
@@ -627,7 +608,6 @@ def manage_v11_position(
                 f"Added +{add_p} primary lots | New Avg: Rs.{pos['entry_price']:.2f} | SL Locked: Rs.{pos['sl_price']:.2f}"
             )
 
-    # 4. VIX-Adaptive ATR Trailing Stop
     if gain_pct >= 0.12:
         atr_mult = 2.10 if vix > 17.0 else 1.60
         trail_dist = max(entry_price * 0.10, (atr14 / 6.0) * 0.55 * atr_mult)
@@ -641,7 +621,6 @@ def manage_v11_position(
 
     state["active_position"] = pos
     return state
-
 
 def main() -> None:
     run_mode = os.getenv("RUN_MODE", "SCHEDULED").strip().upper()
@@ -705,16 +684,30 @@ def main() -> None:
         save_state(state)
         return
 
+    idx_ltps = fetch_nse_index_ltps(smart_api)
+    vix = idx_ltps.get(INDIA_VIX_TOKEN, 14.5)
+    bnf_live = idx_ltps.get(BANKNIFTY_TOKEN, 0.0)
+
     nifty_15m = fetch_candles(smart_api, NIFTY_TOKEN, "FIFTEEN_MINUTE", days_back=5)
-    bnf_15m = fetch_candles(smart_api, BANKNIFTY_TOKEN, "FIFTEEN_MINUTE", days_back=5)
-    if nifty_15m.empty or bnf_15m.empty:
-        print("[WARN] Empty 15m candle response from SmartAPI.")
+    if nifty_15m.empty:
+        print("[WARN] Empty Nifty 15m candle response from SmartAPI.")
         save_state(state)
         return
 
-    vix = fetch_india_vix(smart_api)
+    bnf_15m = fetch_candles(smart_api, BANKNIFTY_TOKEN, "FIFTEEN_MINUTE", days_back=5, max_retries=2)
+    if bnf_15m.empty and bnf_live > 0:
+        print(f"[INFO] Using flat BNF LTP fallback ({bnf_live:.2f}) due to Historical API throttle.")
+        bnf_15m = pd.DataFrame({
+            "timestamp": nifty_15m["timestamp"].tail(20),
+            "open": bnf_live,
+            "high": bnf_live,
+            "low": bnf_live,
+            "close": bnf_live,
+            "volume": 0.0,
+        })
+
     n_closes = nifty_15m["close"].to_numpy(dtype=float)
-    spot = float(n_closes[-1])
+    spot = idx_ltps.get(NIFTY_TOKEN, float(n_closes[-1]))
     _, k_vel = run_kalman_filter_2d(n_closes[-30:])
     atr14 = float((nifty_15m["high"] - nifty_15m["low"]).tail(14).mean())
     levels = compute_institutional_levels(nifty_15m)
@@ -734,7 +727,6 @@ def main() -> None:
 
     save_state(state)
 
-
 if __name__ == "__main__":
     try:
         main()
@@ -743,3 +735,5 @@ if __name__ == "__main__":
         traceback.print_exc()
         send_telegram_alert(f"ERROR [{STRATEGY_VERSION}]: {exc}")
         raise
+
+
