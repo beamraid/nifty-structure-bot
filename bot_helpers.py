@@ -92,7 +92,6 @@ def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short:
     lots = max(1, qty // 65)
     slippage = qty * (0.15 + 0.01 * min(lots, 25))
     return round(brokerage + stt + exch_txn + sebi + stamp + gst + slippage, 2)
-
 def compute_dynamic_kelly_alloc(state: dict) -> dict:
     init_cap = float(state.get("initial_capital", 100000.0))
     peak = max(float(state.get("peak_capital", init_cap)), init_cap)
@@ -146,6 +145,7 @@ def compute_dynamic_kelly_alloc(state: dict) -> dict:
         "risk_budget_pct": risk_pct,
         "circuit_breaker": False,
     }
+
 def compute_institutional_levels(df: pd.DataFrame) -> dict:
     df = df.copy().sort_values("timestamp").reset_index(drop=True)
     today_prefix = now_ist().strftime("%Y-%m-%d")
@@ -231,7 +231,6 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         "m_s3": m_s3,
         "fib_levels": fib_levels,
     }
-
 def fetch_scripmaster_df() -> pd.DataFrame:
     cache_path = "/tmp/angel_scripmaster.json"
     try:
@@ -339,6 +338,7 @@ def fetch_nifty_option_chain_candidates(
                 "dte": target_dte,
             }
     return cands
+
 def select_optimal_gamma_theta_structure(
     smart_api,
     candidates: dict,
@@ -463,7 +463,6 @@ def select_optimal_gamma_theta_structure(
         "entry_price": round(chosen_ltp, 2),
         "capital_deployed": cap_deployed,
     }
-
 def check_institutional_confluence(spot: float, direction: str, levels: dict) -> dict:
     if not levels:
         return {"passed": False, "score": 0, "matched_levels": list(), "blocked": False}
@@ -554,6 +553,7 @@ def compute_sharpe_tstat(records: list) -> dict:
         "sharpe": round(ann_sharpe, 2),
         "t_stat": round(t_stat, 2),
     }
+
 def generate_gemini_audit(summary_payload) -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -580,7 +580,8 @@ def generate_gemini_audit(summary_payload) -> str:
         "and (3) Specific parameter discipline for the next session.\n\n"
         f"LEDGER SNAPSHOT:\n{snapshot_text}"
     )
-  try:
+
+    try:
         from google import genai
         client = genai.Client(api_key=api_key)
         for model_name in ("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
