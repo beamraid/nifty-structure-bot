@@ -1,6 +1,8 @@
 import os
 import json
 import math
+import time
+import random
 import datetime
 from typing import Optional
 from zoneinfo import ZoneInfo
@@ -43,17 +45,17 @@ def load_state() -> dict:
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             st = json.load(f)
-            st["strategy_version"] = "v9.0-Hyper-Convexity"
-            st.setdefault("daily_returns", [-5.20, 0.0, 0.0, 0.0])
+            st["strategy_version"] = "v11.0-Apex-Manifold"
+            st.setdefault("daily_returns", [-5.20, 0.0, 0.0, 0.0, 0.0])
             st.setdefault("last_cas_date", "2026-12-11")
             st.setdefault("daily_pnl_inr", 0.0)
             st.setdefault("halted_today", False)
             st.setdefault("cooldown_sessions_left", 0)
             return st
     return {
-        "strategy_version": "v9.0-Hyper-Convexity",
+        "strategy_version": "v11.0-Apex-Manifold",
         "agent_mode": "READ_ONLY_PAPER_FORWARD_TEST_180D",
-        "forward_test_day": 5,
+        "forward_test_day": 6,
         "total_forward_test_days": 180,
         "initial_capital": 100000.00,
         "current_capital": 94800.00,
@@ -61,7 +63,7 @@ def load_state() -> dict:
         "max_drawdown_pct": 5.20,
         "loss_streak": 1,
         "cooldown_sessions_left": 0,
-        "daily_returns": [-5.20, 0.0, 0.0, 0.0],
+        "daily_returns": [-5.20, 0.0, 0.0, 0.0, 0.0],
         "last_cas_date": "2026-12-11",
         "daily_pnl_inr": 0.0,
         "halted_today": False,
@@ -76,6 +78,7 @@ def save_state(state: dict) -> None:
     with open(tmp_file, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
     os.replace(tmp_file, STATE_FILE)
+
 def compute_fno_charges(buy_price: float, sell_price: float, qty: int, is_short: bool = False) -> float:
     buy_val = buy_price * qty
     sell_val = sell_price * qty
@@ -143,7 +146,6 @@ def compute_dynamic_kelly_alloc(state: dict) -> dict:
         "risk_budget_pct": risk_pct,
         "circuit_breaker": False,
     }
-
 def compute_institutional_levels(df: pd.DataFrame) -> dict:
     df = df.copy().sort_values("timestamp").reset_index(drop=True)
     today_prefix = now_ist().strftime("%Y-%m-%d")
@@ -352,13 +354,19 @@ def select_optimal_gamma_theta_structure(
 
     tokens = [v["token"] for v in candidates.values()]
     ltps = {}
-    try:
-        resp = smart_api.getMarketData("LTP", {"NFO": tokens})
-        if resp and resp.get("status") and resp.get("data", {}).get("fetched"):
-            for item in resp["data"]["fetched"]:
-                ltps[str(item["symbolToken"])] = float(item["ltp"])
-    except Exception as e:
-        print(f"[CHAIN_LTP_ERR] {e}")
+    for attempt in range(1, 4):
+        time.sleep(0.55 + random.uniform(0.05, 0.25))
+        try:
+            resp = smart_api.getMarketData("LTP", {"NFO": tokens})
+            if resp and resp.get("status") and resp.get("data", {}).get("fetched"):
+                for item in resp["data"]["fetched"]:
+                    ltps[str(item["symbolToken"])] = float(item["ltp"])
+                break
+        except Exception as e:
+            print(f"[CHAIN_LTP_ERR {attempt}/3] {e}")
+            if attempt < 3:
+                time.sleep(1.2 * attempt)
+    if not ltps:
         return None
 
     atm = candidates["atm"]
@@ -517,8 +525,16 @@ def check_institutional_confluence(spot: float, direction: str, levels: dict) ->
         "blocked": blocked,
     }
 
-def compute_sharpe_tstat(daily_returns: list) -> dict:
-    arr = np.array([float(x) for x in daily_returns], dtype=float)
+def compute_sharpe_tstat(records: list) -> dict:
+    if not records:
+        return {"days": 0, "mean_ret": 0.0, "sharpe": 0.0, "t_stat": 0.0}
+
+    if isinstance(records[0], dict):
+        vals = [float(t.get("pnl_pct", 0.0)) for t in records]
+    else:
+        vals = [float(x) for x in records]
+
+    arr = np.array(vals, dtype=float)
     n = len(arr)
     if n < 2:
         val = float(arr.item(0)) if n == 1 else 0.0
@@ -538,20 +554,34 @@ def compute_sharpe_tstat(daily_returns: list) -> dict:
         "sharpe": round(ann_sharpe, 2),
         "t_stat": round(t_stat, 2),
     }
-def generate_gemini_audit(summary_payload: str) -> str:
+
+def generate_gemini_audit(summary_payload) -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         return "Gemini Audit: API key not configured; quantitative ledger metrics logged."
 
+    if isinstance(summary_payload, dict):
+        snapshot_text = json.dumps(
+            {
+                "day": summary_payload.get("forward_test_day"),
+                "current_capital": summary_payload.get("current_capital"),
+                "peak_capital": summary_payload.get("peak_capital"),
+                "max_drawdown_pct": summary_payload.get("max_drawdown_pct"),
+                "recent_trades": summary_payload.get("trade_history", [])[-15:],
+            },
+            indent=2,
+        )
+    else:
+        snapshot_text = str(summary_payload)
+
     prompt = (
-        "You are a quantitative NSE Nifty F&O risk auditor reviewing v9.0-Hyper-Convexity. "
+        "You are a quantitative NSE Nifty F&O risk auditor reviewing v11.0-Apex-Manifold. "
         "Provide 3 crisp, plain-text bullet points (no markdown asterisks) evaluating: "
         "(1) Capital preservation & drawdown shield, (2) Gamma/|Theta| convexity & execution slippage, "
         "and (3) Specific parameter discipline for the next session.\n\n"
-        f"LEDGER SNAPSHOT:\n{summary_payload}"
+        f"LEDGER SNAPSHOT:\n{snapshot_text}"
     )
-    try:
-        import time
+        try:
         from google import genai
         client = genai.Client(api_key=api_key)
         for model_name in ("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
@@ -571,4 +601,3 @@ def generate_gemini_audit(summary_payload: str) -> str:
         return "Gemini Audit: Models temporarily busy; quantitative ledger metrics logged."
     except Exception as e:
         return f"Gemini Audit Error: {e}"
-
