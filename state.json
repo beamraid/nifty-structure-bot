@@ -1,8 +1,8 @@
 {
-  "strategy_version": "v11.0-Apex-Manifold",
+  "strategy_version": "v9.0-Hyper-Convexity",
   "agent_mode": "READ_ONLY_PAPER_FORWARD_TEST_180D",
   "session_date": "2026-12-11",
-  "forward_test_day": 5,
+  "forward_test_day": 6,
   "total_forward_test_days": 180,
   "initial_capital": 100000.0,
   "current_capital": 94800.0,
@@ -25,5 +25,9 @@
   "active_position": null,
   "daily_cache": {},
   "trade_history": [],
-  "last_updated_ist": "2026-12-13 21:27:14 IST"
+  "last_updated_ist": "2026-12-14 09:42:35 IST",
+  "last_session_date": "2026-12-14",
+  "daily_pnl": 0.0,
+  "scorecard_sent_date": "",
+  "audit_sent_date": ""
 }
