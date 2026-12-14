@@ -554,7 +554,6 @@ def compute_sharpe_tstat(records: list) -> dict:
         "sharpe": round(ann_sharpe, 2),
         "t_stat": round(t_stat, 2),
     }
-
 def generate_gemini_audit(summary_payload) -> str:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -581,7 +580,7 @@ def generate_gemini_audit(summary_payload) -> str:
         "and (3) Specific parameter discipline for the next session.\n\n"
         f"LEDGER SNAPSHOT:\n{snapshot_text}"
     )
-        try:
+  try:
         from google import genai
         client = genai.Client(api_key=api_key)
         for model_name in ("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
