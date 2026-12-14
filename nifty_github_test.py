@@ -1,5 +1,7 @@
 import os
 import math
+import time
+import random
 import traceback
 from datetime import timedelta
 import numpy as np
@@ -41,7 +43,7 @@ BAYESIAN_PRIORS = {
 }
 
 # ==============================================================================
-# ANGEL ONE SMARTAPI SESSION & MARKET DATA
+# ANGEL ONE SMARTAPI SESSION & RATE-LIMIT-SAFE MARKET DATA
 # ==============================================================================
 def connect_smartapi() -> SmartConnect | None:
     api_key = os.getenv("ANGEL_API_KEY", "").strip()
@@ -60,12 +62,14 @@ def connect_smartapi() -> SmartConnect | None:
         if not session or not session.get("status"):
             print(f"[SMARTAPI] Login rejected: {session}")
             return None
+        time.sleep(0.85)
         return obj
     except Exception as e:
         print(f"[SMARTAPI_ERR] {e}")
         return None
 
-def fetch_candles(smart_api: SmartConnect, token: str, interval: str, days_back: int) -> pd.DataFrame:
+
+def fetch_candles(smart_api: SmartConnect, token: str, interval: str, days_back: int, max_retries: int = 4) -> pd.DataFrame:
     ist_now = now_ist()
     from_dt = (ist_now - timedelta(days=days_back)).strftime("%Y-%m-%d 09:15")
     to_dt = ist_now.strftime("%Y-%m-%d %H:%M")
@@ -76,28 +80,43 @@ def fetch_candles(smart_api: SmartConnect, token: str, interval: str, days_back:
         "fromdate": from_dt,
         "todate": to_dt,
     }
-    try:
-        resp = smart_api.getCandleData(params)
-        if not resp or not resp.get("status") or not resp.get("data"):
-            return pd.DataFrame()
-        cols = ["timestamp", "open", "high", "low", "close", "volume"]
-        df = pd.DataFrame(resp["data"], columns=cols)
-        for c in ("open", "high", "low", "close", "volume"):
-            df[c] = pd.to_numeric(df[c], errors="coerce")
-        return df.dropna(subset=["close"]).reset_index(drop=True)
-    except Exception as e:
-        print(f"[CANDLE_ERR] token={token} interval={interval} err={e}")
-        return pd.DataFrame()
 
-def fetch_india_vix(smart_api: SmartConnect) -> float:
-    try:
-        resp = smart_api.getMarketData("LTP", {"NSE": [INDIA_VIX_TOKEN]})
-        fetched = resp.get("data", {}).get("fetched", []) if resp else []
-        if fetched:
-            return float(fetched[0]["ltp"])
-    except Exception as e:
-        print(f"[VIX_ERR] {e}")
+    for attempt in range(1, max_retries + 1):
+        time.sleep(0.65 + random.uniform(0.05, 0.30))
+        try:
+            resp = smart_api.getCandleData(params)
+            if resp and resp.get("status") and resp.get("data"):
+                cols = ["timestamp", "open", "high", "low", "close", "volume"]
+                df = pd.DataFrame(resp["data"], columns=cols)
+                for c in ("open", "high", "low", "close", "volume"):
+                    df[c] = pd.to_numeric(df[c], errors="coerce")
+                return df.dropna(subset=["close"]).reset_index(drop=True)
+            print(f"[CANDLE_RETRY {attempt}/{max_retries}] token={token} interval={interval} resp={resp}")
+        except Exception as e:
+            print(f"[CANDLE_ERR {attempt}/{max_retries}] token={token} interval={interval} err={e}")
+
+        if attempt < max_retries:
+            backoff = (1.5 * (2 ** (attempt - 1))) + random.uniform(0.2, 0.6)
+            time.sleep(backoff)
+
+    return pd.DataFrame()
+
+
+def fetch_india_vix(smart_api: SmartConnect, max_retries: int = 3) -> float:
+    for attempt in range(1, max_retries + 1):
+        time.sleep(0.45 + random.uniform(0.05, 0.20))
+        try:
+            resp = smart_api.getMarketData("LTP", {"NSE": [INDIA_VIX_TOKEN]})
+            fetched = resp.get("data", {}).get("fetched", []) if resp else []
+            if fetched:
+                return float(fetched[0]["ltp"])
+        except Exception as e:
+            print(f"[VIX_ERR {attempt}/{max_retries}] {e}")
+        if attempt < max_retries:
+            time.sleep(1.0 * attempt)
     return 14.5
+
+
 # ==============================================================================
 # v11.0 PURE-NUMPY MATHEMATICAL STATE ESTIMATORS
 # ==============================================================================
@@ -228,6 +247,8 @@ def get_bayesian_tier_multiplier(state: dict, tier: str) -> tuple[float, float]:
 
     adaptive_mult = prior["base_mult"] * float(np.clip(kelly_edge / prior_edge, 0.65, 1.35))
     return round(post_p, 3), round(adaptive_mult, 3)
+
+
 # ==============================================================================
 # v11.0 3-TIER MANIFOLD ENTRY & VRP STRUCTURE SELECTOR
 # ==============================================================================
@@ -375,20 +396,27 @@ def evaluate_v11_manifold_signal(
         }
 
     return None
+
+
 # ==============================================================================
 # v11.0 POSITION OPENING, VALUATION & CLOSING ENGINE
 # ==============================================================================
-def _fetch_leg_ltps(smart_api: SmartConnect, tokens: list[str]) -> dict[str, float]:
+def _fetch_leg_ltps(smart_api: SmartConnect, tokens: list[str], max_retries: int = 3) -> dict[str, float]:
     clean_tokens = [t for t in tokens if t]
     if not clean_tokens:
         return {}
-    try:
-        resp = smart_api.getMarketData("LTP", {"NFO": clean_tokens})
-        fetched = resp.get("data", {}).get("fetched", []) if resp else []
-        return {str(item["symbolToken"]): float(item["ltp"]) for item in fetched}
-    except Exception as e:
-        print(f"[LEG_LTP_ERR] {e}")
-        return {}
+    for attempt in range(1, max_retries + 1):
+        time.sleep(0.45 + random.uniform(0.05, 0.20))
+        try:
+            resp = smart_api.getMarketData("LTP", {"NFO": clean_tokens})
+            fetched = resp.get("data", {}).get("fetched", []) if resp else []
+            if fetched:
+                return {str(item["symbolToken"]): float(item["ltp"]) for item in fetched}
+        except Exception as e:
+            print(f"[LEG_LTP_ERR {attempt}/{max_retries}] {e}")
+        if attempt < max_retries:
+            time.sleep(1.0 * attempt)
+    return {}
 
 
 def _compute_structure_spread_value(pos: dict, ltps: dict[str, float]) -> float | None:
@@ -397,7 +425,6 @@ def _compute_structure_spread_value(pos: dict, ltps: dict[str, float]) -> float 
     p_ltp = ltps.get(str(p_leg["token"]))
     if p_ltp is None or p_ltp <= 0:
         return None
-
     if pos["structure_type"] == "PHASED_1X2_BACKSPREAD":
         s_ltp = ltps.get(str(s_leg.get("token")))
         if s_ltp is None:
@@ -523,6 +550,7 @@ def close_v11_position(state: dict, exit_price: float, reason: str, spot: float)
         f"Net PnL: Rs.{net_pnl:+,.2f} | Equity: Rs.{cur_cap:,.2f} (Max DD: {max_dd:.2f}%)"
     )
     return state
+
 
 # ==============================================================================
 # v11.0 POSITION MANAGEMENT, HJB EXIT & MAIN ORCHESTRATOR
