@@ -67,6 +67,8 @@ jobs:
           git config --local user.email "41898282+github-actions[bot]@https://github.com"
           git config --local user.name "github-actions[bot]"
           git add state.json
-          git diff --staged --quiet || git commit -m "chore: update state.json [skip ci]"
-          git pull --rebase origin main
-          git push
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update state.json [skip ci]"
+            git pull --rebase -X ours origin main
+            git push origin HEAD:main
+          fi
