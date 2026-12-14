@@ -24,7 +24,7 @@ from bot_helpers import (
 )
 
 # ==============================================================================
-# v11.0-APEX-MANIFOLD LIVE ENGINE CONSTANTS (NSE LOT SIZE = 65 | ₹50L CAP)
+# v11.0-APEX-MANIFOLD LIVE ENGINE CONSTANTS (NSE LOT SIZE = 65 | Rs.50L CAP)
 # ==============================================================================
 STRATEGY_VERSION = "v11.0-Apex-Manifold"
 MAX_DEPLOYMENT_CAP = 5000000.0
@@ -124,6 +124,7 @@ def run_kalman_filter_2d(prices: np.ndarray) -> tuple[float, float]:
 
     return round(float(x[0]), 2), round(float(x[1]), 4)
 
+
 def forecast_garch_11_annual_vol(closes: np.ndarray) -> float:
     """GARCH(1,1) conditional variance forecast converted to annualized % volatility."""
     if len(closes) < 20:
@@ -139,9 +140,9 @@ def forecast_garch_11_annual_vol(closes: np.ndarray) -> float:
     for r in rets:
         sigma2 = omega + alpha * (r * r) + beta * sigma2
 
-    # 25 bars/day (15m) * 252 trading days = 6,300 bars/year
     ann_vol = math.sqrt(max(sigma2, 1e-6) * 6300.0)
     return round(float(np.clip(ann_vol, 6.0, 65.0)), 2)
+
 
 def compute_hmm_regime_probs(closes: np.ndarray, garch_vol: float) -> dict[str, float]:
     """3-State Hidden Markov Model forward filter: State 0=Trend, 1=Chop, 2=Panic."""
@@ -149,7 +150,6 @@ def compute_hmm_regime_probs(closes: np.ndarray, garch_vol: float) -> dict[str, 
         return {"trend": 0.45, "chop": 0.45, "panic": 0.10}
 
     rets = np.diff(closes) / np.maximum(closes[:-1], 1.0)
-    # Transition matrix A (sticky regimes)
     A = np.array([
         [0.82, 0.14, 0.04],
         [0.16, 0.80, 0.04],
@@ -161,7 +161,6 @@ def compute_hmm_regime_probs(closes: np.ndarray, garch_vol: float) -> dict[str, 
 
     for r in rets[-25:]:
         z = abs(r) / vol_scale
-        # Gaussian-like emission likelihoods for Trend, Chop, Panic
         lik_trend = math.exp(-0.5 * ((z - 1.35) / 0.75) ** 2) + 1e-4
         lik_chop = math.exp(-0.5 * ((z - 0.35) / 0.45) ** 2) + 1e-4
         lik_panic = math.exp(-0.5 * ((z - 2.60) / 0.95) ** 2) + 1e-4
@@ -175,6 +174,7 @@ def compute_hmm_regime_probs(closes: np.ndarray, garch_vol: float) -> dict[str, 
         "panic": round(float(pi[2]), 3),
     }
 
+
 def compute_ou_zscore(closes: np.ndarray, anchor_mean: float) -> float:
     """Ornstein-Uhlenbeck mean-reversion z-score around institutional anchor."""
     if len(closes) < 12:
@@ -182,6 +182,7 @@ def compute_ou_zscore(closes: np.ndarray, anchor_mean: float) -> float:
     window = closes[-20:]
     std_eq = max(float(np.std(window)), 5.0)
     return round((float(closes[-1]) - anchor_mean) / std_eq, 3)
+
 
 def compute_hawkes_intensity(df_15m: pd.DataFrame) -> float:
     """Hawkes self-exciting order-flow intensity lambda(t) from range/volume shocks."""
@@ -205,6 +206,7 @@ def compute_hawkes_intensity(df_15m: pd.DataFrame) -> float:
 
     return round(float(intensity), 3)
 
+
 def get_bayesian_tier_multiplier(state: dict, tier: str) -> tuple[float, float]:
     """Updates Beta-Binomial posterior win probability from live trade_history."""
     prior = BAYESIAN_PRIORS.get(tier, BAYESIAN_PRIORS["TIER2_SOLO"])
@@ -227,7 +229,7 @@ def get_bayesian_tier_multiplier(state: dict, tier: str) -> tuple[float, float]:
     adaptive_mult = prior["base_mult"] * float(np.clip(kelly_edge / prior_edge, 0.65, 1.35))
     return round(post_p, 3), round(adaptive_mult, 3)
 # ==============================================================================
-# v11.0 3-TIER MANIFOLD ENTRY, VRP STRUCTURE & HJB THETA-BURN EXIT ENGINE
+# v11.0 3-TIER MANIFOLD ENTRY & VRP STRUCTURE SELECTOR
 # ==============================================================================
 def evaluate_v11_manifold_signal(
     nifty_15m: pd.DataFrame,
@@ -245,7 +247,6 @@ def evaluate_v11_manifold_signal(
     n_prev_low = float(nifty_15m["low"].iloc[-2])
     n_prev_high = float(nifty_15m["high"].iloc[-2])
 
-    # Mathematical state estimations
     k_price, k_vel = run_kalman_filter_2d(n_closes[-30:])
     b_k_price, b_k_vel = run_kalman_filter_2d(b_closes[-30:])
     garch_vol = forecast_garch_11_annual_vol(n_closes[-60:])
@@ -311,7 +312,7 @@ def evaluate_v11_manifold_signal(
             "reason": f"T1 Kalman+BNF Bear (vel={k_vel:+.1f}, HMM_T={hmm['trend']:.2f}, Hawkes={hawkes:.2f}, VRP={vrp:+.1f})",
         }
 
-    # TIER 2: Decoupled Solo Nifty Momentum (Blocked if HMM Chop > 0.50 or IV severely overpriced)
+    # TIER 2: Decoupled Solo Nifty Momentum
     if (
         n_spot > max(avwap, poc, k_price)
         and k_vel > 1.5
@@ -374,7 +375,9 @@ def evaluate_v11_manifold_signal(
         }
 
     return None
-
+# ==============================================================================
+# v11.0 POSITION OPENING, VALUATION & CLOSING ENGINE
+# ==============================================================================
 def _fetch_leg_ltps(smart_api: SmartConnect, tokens: list[str]) -> dict[str, float]:
     clean_tokens = [t for t in tokens if t]
     if not clean_tokens:
@@ -386,6 +389,7 @@ def _fetch_leg_ltps(smart_api: SmartConnect, tokens: list[str]) -> dict[str, flo
     except Exception as e:
         print(f"[LEG_LTP_ERR] {e}")
         return {}
+
 
 def _compute_structure_spread_value(pos: dict, ltps: dict[str, float]) -> float | None:
     p_leg = pos["primary_leg"]
@@ -405,6 +409,7 @@ def _compute_structure_spread_value(pos: dict, ltps: dict[str, float]) -> float 
         return round(p_ltp + s_ltp, 2)
 
     return round(p_ltp, 2)
+
 
 def open_v11_position(state: dict, smart_api: SmartConnect, signal: dict, spot: float, vix: float) -> dict:
     kelly = compute_dynamic_kelly_alloc(state)
@@ -458,13 +463,14 @@ def open_v11_position(state: dict, smart_api: SmartConnect, signal: dict, spot: 
     p_sym = struct["primary_leg"]["symbol"]
     s_sym = struct["secondary_leg"]["symbol"] if struct.get("secondary_lots", 0) > 0 else "None"
     send_telegram_alert(
-        f"ENTRY [{STRATEGY_VERSION}] - Day {state.get('forward_test_day', 5)}/180\n"
+        f"ENTRY [{STRATEGY_VERSION}] - Day {state.get('forward_test_day', 6)}/180\n"
         f"Tier: {signal['tier']} (Bayes P={post_p:.2f}) | Structure: {struct['structure_type']}\n"
         f"Primary: {p_sym} ({struct['primary_lots']} lots) | Secondary: {s_sym} ({struct['secondary_lots']} lots)\n"
         f"Spread: Rs.{entry_price:.2f} | Hard SL: Rs.{sl_price:.2f} | Cap: Rs.{struct['capital_deployed']:,.2f}\n"
         f"Signal: {signal['reason']}"
     )
     return state
+
 
 def close_v11_position(state: dict, exit_price: float, reason: str, spot: float) -> dict:
     pos = state.get("active_position")
@@ -487,6 +493,40 @@ def close_v11_position(state: dict, exit_price: float, reason: str, spot: float)
     )
     net_pnl = round(gross_pnl - charges, 2)
     pnl_pct = round(((exit_price - entry_price) / max(entry_price, 0.05)) * 100.0, 2)
+
+    cur_cap = round(float(state.get("current_capital", 100000.0)) + net_pnl, 2)
+    peak_cap = max(float(state.get("peak_capital", cur_cap)), cur_cap)
+    dd_pct = round(((peak_cap - cur_cap) / max(peak_cap, 1.0)) * 100.0, 2)
+    max_dd = max(float(state.get("max_drawdown_pct", 0.0)), dd_pct)
+
+    state["current_capital"] = cur_cap
+    state["peak_capital"] = peak_cap
+    state["max_drawdown_pct"] = max_dd
+    state["daily_pnl"] = round(float(state.get("daily_pnl", 0.0)) + net_pnl, 2)
+    state.setdefault("trade_history", []).append({
+        "day": state.get("forward_test_day", 6),
+        "tier": pos.get("entry_tier", "TIER2_SOLO"),
+        "structure": pos.get("structure_type", "TREND_ACCEL_ATM_OTM"),
+        "entry_price": entry_price,
+        "exit_price": exit_price,
+        "net_pnl": net_pnl,
+        "pnl_pct": pnl_pct,
+        "reason": reason,
+        "exit_time": now_ist().strftime("%H:%M:%S IST"),
+    })
+    state["active_position"] = None
+
+    send_telegram_alert(
+        f"EXIT [{STRATEGY_VERSION}] - Day {state.get('forward_test_day', 6)}/180\n"
+        f"Reason: {reason} | Spot: {spot:.2f}\n"
+        f"Entry: Rs.{entry_price:.2f} -> Exit: Rs.{exit_price:.2f} ({pnl_pct:+.2f}%)\n"
+        f"Net PnL: Rs.{net_pnl:+,.2f} | Equity: Rs.{cur_cap:,.2f} (Max DD: {max_dd:.2f}%)"
+    )
+    return state
+
+# ==============================================================================
+# v11.0 POSITION MANAGEMENT, HJB EXIT & MAIN ORCHESTRATOR
+# ==============================================================================
 def manage_v11_position(
     state: dict,
     smart_api: SmartConnect,
@@ -573,3 +613,105 @@ def manage_v11_position(
 
     state["active_position"] = pos
     return state
+
+
+def main() -> None:
+    run_mode = os.getenv("RUN_MODE", "SCHEDULED").strip().upper()
+    ist_now = now_ist()
+    today_str = ist_now.strftime("%Y-%m-%d")
+    state = load_state()
+
+    if state.get("last_session_date") != today_str and ist_now.weekday() < 5:
+        state["last_session_date"] = today_str
+        state["forward_test_day"] = int(state.get("forward_test_day", 5)) + 1
+        state["daily_pnl"] = 0.0
+        state["scorecard_sent_date"] = ""
+        state["audit_sent_date"] = ""
+
+    day_num = int(state.get("forward_test_day", 6))
+    cur_cap = float(state.get("current_capital", 94800.0))
+    print(f"[{STRATEGY_VERSION}] Mode={run_mode} | Time={ist_now.strftime('%Y-%m-%d %H:%M:%S IST')} | Day={day_num}/180 | Equity=Rs.{cur_cap:,.2f}")
+
+    if run_mode == "PING":
+        smart_api = connect_smartapi()
+        vix = fetch_india_vix(smart_api) if smart_api else 0.0
+        send_telegram_alert(
+            f"PING OK - {STRATEGY_VERSION}\n"
+            f"Day: {day_num}/180 | Equity: Rs.{cur_cap:,.2f}\n"
+            f"Lot Size: {DEFAULT_LOT_SIZE} | Max Cap: Rs.{MAX_DEPLOYMENT_CAP:,.0f} | VIX: {vix:.2f}\n"
+            f"[Executed: {ist_now.strftime('%H:%M:%S IST')}]"
+        )
+        save_state(state)
+        return
+
+    if ist_now.weekday() >= 5:
+        print("[SKIP] Weekend - NSE closed.")
+        return
+
+    mins_now = ist_now.hour * 60 + ist_now.minute
+    if mins_now < (9 * 60 + 15) or mins_now > (16 * 60 + 5):
+        print("[SKIP] Outside NSE session window (09:15 - 16:05 IST).")
+        return
+
+    smart_api = connect_smartapi()
+    if not smart_api:
+        print("[ERROR] SmartAPI connection failed.")
+        return
+
+    if mins_now >= (15 * 60 + 40):
+        if state.get("scorecard_sent_date") != today_str:
+            stats = compute_sharpe_tstat(state.get("trade_history", []))
+            send_telegram_alert(
+                f"DAILY SCORECARD [{STRATEGY_VERSION}] - Day {day_num}/180\n"
+                f"Daily PnL: Rs.{float(state.get('daily_pnl', 0.0)):+,.2f} | Equity: Rs.{cur_cap:,.2f}\n"
+                f"Max DD: {float(state.get('max_drawdown_pct', 0.0)):.2f}% | Sharpe: {stats.get('sharpe', 0.0):.2f} (t={stats.get('t_stat', 0.0):.2f})"
+            )
+            state["scorecard_sent_date"] = today_str
+
+        if ist_now.weekday() == 4 and mins_now >= (15 * 60 + 45) and state.get("audit_sent_date") != today_str:
+            audit_text = generate_gemini_audit(state)
+            if audit_text:
+                send_telegram_alert(f"WEEKLY GEMINI AUDIT [{STRATEGY_VERSION}]\n{audit_text}")
+            state["audit_sent_date"] = today_str
+
+        save_state(state)
+        return
+
+    nifty_15m = fetch_candles(smart_api, NIFTY_TOKEN, "FIFTEEN_MINUTE", days_back=5)
+    bnf_15m = fetch_candles(smart_api, BANKNIFTY_TOKEN, "FIFTEEN_MINUTE", days_back=5)
+    if nifty_15m.empty or bnf_15m.empty:
+        print("[WARN] Empty 15m candle response from SmartAPI.")
+        save_state(state)
+        return
+
+    vix = fetch_india_vix(smart_api)
+    n_closes = nifty_15m["close"].to_numpy(dtype=float)
+    spot = float(n_closes[-1])
+    _, k_vel = run_kalman_filter_2d(n_closes[-30:])
+    atr14 = float((nifty_15m["high"] - nifty_15m["low"]).tail(14).mean())
+    levels = compute_institutional_levels(nifty_15m)
+
+    print(f"[TICK] Nifty={spot:.2f} | VIX={vix:.2f} | K_Vel={k_vel:+.3f} | ATR14={atr14:.2f}")
+
+    if state.get("active_position"):
+        state = manage_v11_position(state, smart_api, spot, vix, atr14, k_vel)
+    else:
+        if mins_now < (14 * 60 + 45):
+            signal = evaluate_v11_manifold_signal(nifty_15m, bnf_15m, levels, vix)
+            if signal:
+                print(f"[SIGNAL] {signal['reason']}")
+                state = open_v11_position(state, smart_api, signal, spot, vix)
+            else:
+                print("[HOLD] No v11.0 manifold entry signal.")
+
+    save_state(state)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        print(f"[FATAL] {exc}")
+        traceback.print_exc()
+        send_telegram_alert(f"ERROR [{STRATEGY_VERSION}]: {exc}")
+        raise
