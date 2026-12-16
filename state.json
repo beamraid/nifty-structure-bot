@@ -47,11 +47,11 @@
       "lots": 1,
       "entry_ltp": 65.6
     },
-    "long_lots": 2,
+    "long_lots": 4,
     "short_lots": 0,
-    "primary_lots": 1,
-    "secondary_lots": 1,
-    "entry_price": 233.35,
+    "primary_lots": 2,
+    "secondary_lots": 2,
+    "entry_price": 261.95,
     "capital_deployed": 15167.75,
     "entry_tier": "TIER2_SOLO",
     "bayes_post_p": 0.5,
@@ -60,9 +60,9 @@
     "entry_time": "09:42:54 IST",
     "entry_spot": 25768.6,
     "entry_vix": 14.64,
-    "sl_price": 241.31,
-    "peak_price": 264.65,
-    "pyramid_stage": 0,
+    "sl_price": 267.22,
+    "peak_price": 290.55,
+    "pyramid_stage": 1,
     "initial_primary_lots": 1,
     "initial_secondary_lots": 1
   },
@@ -80,7 +80,7 @@
       "exit_time": "09:42:47 IST"
     }
   ],
-  "last_updated_ist": "2026-12-16 12:16:43 IST",
+  "last_updated_ist": "2026-12-16 12:22:53 IST",
   "last_session_date": "2026-12-16",
   "daily_pnl": 0.0,
   "scorecard_sent_date": "",
