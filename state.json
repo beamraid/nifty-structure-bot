@@ -22,7 +22,50 @@
   "last_weekly_audit_date": "2026-12-11",
   "daily_pnl_inr": 0.0,
   "halted_today": false,
-  "active_position": null,
+  "active_position": {
+    "structure_type": "TREND_ACCEL_ATM_OTM",
+    "direction": "BEARISH",
+    "dte": 6,
+    "lotsize": 65,
+    "primary_leg": {
+      "token": "58665",
+      "symbol": "NIFTY22DEC2625700PE",
+      "strike": 25700.0,
+      "lotsize": 65,
+      "dte": 6,
+      "side": "BUY",
+      "lots": 1,
+      "entry_ltp": 174.45
+    },
+    "secondary_leg": {
+      "token": "58563",
+      "symbol": "NIFTY22DEC2625400PE",
+      "strike": 25400.0,
+      "lotsize": 65,
+      "dte": 6,
+      "side": "BUY",
+      "lots": 1,
+      "entry_ltp": 66.4
+    },
+    "long_lots": 2,
+    "short_lots": 0,
+    "primary_lots": 1,
+    "secondary_lots": 1,
+    "entry_price": 240.85,
+    "capital_deployed": 15655.25,
+    "entry_tier": "TIER1_CONFLUENCE",
+    "bayes_post_p": 0.583,
+    "hawkes_intensity": 0.864,
+    "reason": "T1 Kalman+BNF Bear (vel=-9.4, HMM_T=0.62, Hawkes=0.86, VRP=+5.9)",
+    "entry_time": "12:52:43 IST",
+    "entry_spot": 25682.55,
+    "entry_vix": 14.65,
+    "sl_price": 187.86,
+    "peak_price": 240.85,
+    "pyramid_stage": 0,
+    "initial_primary_lots": 1,
+    "initial_secondary_lots": 1
+  },
   "daily_cache": {},
   "trade_history": [
     {
@@ -48,7 +91,7 @@
       "exit_time": "12:42:46 IST"
     }
   ],
-  "last_updated_ist": "2026-12-16 12:42:47 IST",
+  "last_updated_ist": "2026-12-16 12:52:45 IST",
   "last_session_date": "2026-12-16",
   "daily_pnl": 1113.63,
   "scorecard_sent_date": "",
