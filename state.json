@@ -60,8 +60,8 @@
     "entry_time": "09:42:54 IST",
     "entry_spot": 25768.6,
     "entry_vix": 14.64,
-    "sl_price": 267.22,
-    "peak_price": 290.55,
+    "sl_price": 276.25,
+    "peak_price": 302.45,
     "pyramid_stage": 1,
     "initial_primary_lots": 1,
     "initial_secondary_lots": 1
@@ -80,7 +80,7 @@
       "exit_time": "09:42:47 IST"
     }
   ],
-  "last_updated_ist": "2026-12-16 12:22:53 IST",
+  "last_updated_ist": "2026-12-16 12:32:55 IST",
   "last_session_date": "2026-12-16",
   "daily_pnl": 0.0,
   "scorecard_sent_date": "",
