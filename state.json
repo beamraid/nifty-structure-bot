@@ -5,7 +5,7 @@
   "forward_test_day": 8,
   "total_forward_test_days": 180,
   "initial_capital": 100000.0,
-  "current_capital": 88784.32,
+  "current_capital": 89897.95,
   "peak_capital": 100000.0,
   "max_drawdown_pct": 11.22,
   "loss_streak": 1,
@@ -22,50 +22,7 @@
   "last_weekly_audit_date": "2026-12-11",
   "daily_pnl_inr": 0.0,
   "halted_today": false,
-  "active_position": {
-    "structure_type": "TREND_ACCEL_ATM_OTM",
-    "direction": "BEARISH",
-    "dte": 6,
-    "lotsize": 65,
-    "primary_leg": {
-      "token": "58667",
-      "symbol": "NIFTY22DEC2625750PE",
-      "strike": 25750.0,
-      "lotsize": 65,
-      "dte": 6,
-      "side": "BUY",
-      "lots": 1,
-      "entry_ltp": 167.75
-    },
-    "secondary_leg": {
-      "token": "58565",
-      "symbol": "NIFTY22DEC2625450PE",
-      "strike": 25450.0,
-      "lotsize": 65,
-      "dte": 6,
-      "side": "BUY",
-      "lots": 1,
-      "entry_ltp": 65.6
-    },
-    "long_lots": 4,
-    "short_lots": 0,
-    "primary_lots": 2,
-    "secondary_lots": 2,
-    "entry_price": 261.95,
-    "capital_deployed": 15167.75,
-    "entry_tier": "TIER2_SOLO",
-    "bayes_post_p": 0.5,
-    "hawkes_intensity": 1.58,
-    "reason": "T2 Solo Kalman Bear < AVWAP+POC (vel=-17.0, HMM_C=0.04, GARCH=11.9)",
-    "entry_time": "09:42:54 IST",
-    "entry_spot": 25768.6,
-    "entry_vix": 14.64,
-    "sl_price": 276.25,
-    "peak_price": 302.45,
-    "pyramid_stage": 1,
-    "initial_primary_lots": 1,
-    "initial_secondary_lots": 1
-  },
+  "active_position": null,
   "daily_cache": {},
   "trade_history": [
     {
@@ -78,11 +35,22 @@
       "pnl_pct": -24.49,
       "reason": "Hard Stop-Loss Hit",
       "exit_time": "09:42:47 IST"
+    },
+    {
+      "day": 8,
+      "tier": "TIER2_SOLO",
+      "structure": "TREND_ACCEL_ATM_OTM",
+      "entry_price": 261.95,
+      "exit_price": 271.55,
+      "net_pnl": 1113.63,
+      "pnl_pct": 3.66,
+      "reason": "Trailing Profit Stop Hit",
+      "exit_time": "12:42:46 IST"
     }
   ],
-  "last_updated_ist": "2026-12-16 12:32:55 IST",
+  "last_updated_ist": "2026-12-16 12:42:47 IST",
   "last_session_date": "2026-12-16",
-  "daily_pnl": 0.0,
+  "daily_pnl": 1113.63,
   "scorecard_sent_date": "",
   "audit_sent_date": ""
 }
