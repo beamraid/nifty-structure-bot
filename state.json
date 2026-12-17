@@ -1,5 +1,5 @@
 {
-  "strategy_version": "v11.0-Apex-Manifold",
+  "strategy_version": "v11.1-Apex-Manifold",
   "agent_mode": "READ_ONLY_PAPER_FORWARD_TEST_180D",
   "session_date": "2026-12-11",
   "forward_test_day": 9,
@@ -81,9 +81,10 @@
       "exit_time": "10:22:55 IST"
     }
   ],
-  "last_updated_ist": "2026-12-17 16:02:41 IST",
+  "last_updated_ist": "2026-12-17T19:08:22.729427+05:30",
   "last_session_date": "2026-12-17",
   "daily_pnl": -3742.22,
   "scorecard_sent_date": "2026-12-17",
-  "audit_sent_date": ""
+  "audit_sent_date": "",
+  "bnf_open": 63579.75
 }
