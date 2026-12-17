@@ -1,22 +1,42 @@
-name: Nifty 50 180-Day Paper Forward Test (v11.1)
+name: Nifty 50 180-Day Paper Forward Test (v11.1-Apex-Manifold)
 
 on:
   schedule:
-    - cron: "*/5 3-10 * * 1-5"
+    # 15:15 IST (09:45 UTC) dedicated EOD square-off trigger (Mon-Fri)
     - cron: "45 9 * * 1-5"
   workflow_dispatch:
+    inputs:
+      run_agent:
+        description: "Run nifty_github_test.py (SCHEDULED tick)"
+        required: false
+        default: true
+        type: boolean
+      run_stress_test:
+        description: "Run stress_test_v11.py (offline v11.1 checks)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
 
 concurrency:
   group: nifty-forward-test
   cancel-in-progress: false
 
-permissions:
-  contents: write
 jobs:
-  run-agent:
+  run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
-
+    timeout-minutes: 10
+    env:
+      TZ: Asia/Kolkata
+      ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
+      ANGEL_CLIENT_CODE: ${{ secrets.ANGEL_CLIENT_CODE }}
+      ANGEL_PIN: ${{ secrets.ANGEL_PIN }}
+      ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -32,24 +52,25 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run v11.1 forward test cycle
-        env:
-          ANGEL_API_KEY: ${{ secrets.ANGEL_API_KEY }}
-          ANGEL_CLIENT_ID: ${{ secrets.ANGEL_CLIENT_ID }}
-          ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD }}
-          ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - name: Run v11.1 offline stress test
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_stress_test }}
+        run: python stress_test_v11.py
+
+      - name: Run v11.1 forward-test agent
+        if: ${{ github.event_name == 'schedule' || inputs.run_agent }}
         run: python nifty_github_test.py
 
-      - name: Commit and push updated state.json
+      - name: Persist state.json safely
+        if: ${{ github.event_name == 'schedule' || inputs.run_agent }}
         run: |
-          git config user.name "nifty-forward-bot"
-          git config user.email "41898282+github-actions[bot]@https://github.com"
-          if [ -n "$(git status --porcelain state.json)" ]; then
-            git add state.json
-            git commit -m "chore(state): update forward test ledger [skip ci]"
-            git pull --rebase -X ours origin main
-            git push origin main
+          if git diff --quiet state.json; then
+            echo "No state.json changes to commit."
+            exit 0
           fi
+          BOT_EMAIL="41898282+github-actions[bot]@$(printf '%s.%s.%s' users noreply github).com"
+          git config user.name "github-actions[bot]"
+          git config user.email "$BOT_EMAIL"
+          git add state.json
+          git commit -m "chore(state): update forward-test ledger [skip ci]"
+          git pull --rebase -X ours origin main
+          git push origin HEAD:main
