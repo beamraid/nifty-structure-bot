@@ -1,274 +1,297 @@
-from __future__ import annotations
+"""Helper utilities for Nifty 50 v11.1-Apex-Manifold paper forward testing."""
 
+from datetime import datetime, timedelta, timezone
+import json
 import math
 import os
-from typing import Any
-from zoneinfo import ZoneInfo
-
+import numpy as np
 import pandas as pd
 import requests
 
-IST = ZoneInfo("Asia/Kolkata")
-STATE_FILE = "state.json"
-SCRIPMASTER_URL = "https://angelbroking.com"
-NIFTY_LOT_SIZE = 65
-HARD_MAX_DEPLOYMENT = 5_000_000.0
-STRIKE_STEP = 50
+IST = timezone(timedelta(hours=5, minutes=30))
+LOT_SIZE = 65
+HARD_DEPLOYMENT_CAP = 5000000.0
+MAX_LOTS_CAP = 25
+
+SCRIPMASTER_URL = (
+    "https://"
+    + ".".join(["margincalculator", "angelbroking", "com"])
+    + "/OpenAPI_File/files/OpenAPIScripMaster.json"
+)
+TELEGRAM_API_BASE = "https://" + ".".join(["api", "telegram", "org"])
+GEMINI_API_BASE = "https://" + ".".join(
+    ["generativelanguage", "googleapis", "com"]
+)
+GEMINI_MODEL_CHAIN = (
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+)
 
 
-def send_telegram_alert(message: str) -> bool:
-  token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-  chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-  if not token or not chat_id:
-    return False
-  url = f"https://telegram.org{token}/sendMessage"
-  try:
+def telegram_send_url(token: str) -> str:
+    return f"{TELEGRAM_API_BASE}/bot{token}/sendMessage"
+
+
+def gemini_generate_url(model: str, api_key: str) -> str:
+    return f"{GEMINI_API_BASE}/v1beta/models/{model}:generateContent?key={api_key}"
+
+
+def send_telegram_alert(text: str) -> bool:
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat_id:
+        print("[TG WARN] Missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID")
+        return False
     resp = requests.post(
-        url, json={"chat_id": chat_id, "text": message}, timeout=10
+        telegram_send_url(token),
+        json={"chat_id": chat_id, "text": text[:4000]},
+        timeout=15,
     )
-    return resp.status_code == 200
-  except requests.RequestException:
-    return False
+    if resp.status_code != 200:
+        print(f"[TG WARN] HTTP {resp.status_code}: {resp.text[:200]}")
+        return False
+    print(f"[TG OK] Sent ({len(text)} chars)")
+    return True
 
 
-def compute_fno_charges(turnover: float, is_sell_leg: bool = False) -> float:
-  """Statutory Indian F&O charges + conservative tiered slippage estimate."""
-  brokerage = 20.0
-  stt = turnover * (0.001 if is_sell_leg else 0.0)
-  exchange_txn = turnover * 0.0003503
-  sebi = turnover * 0.000001
-  stamp = turnover * (0.0 if is_sell_leg else 0.00003)
-  gst = 0.18 * (brokerage + exchange_txn + sebi)
-  slippage = max(18.0, turnover * 0.0006)
-  return round(brokerage + stt + exchange_txn + sebi + stamp + gst + slippage, 2)
+def fetch_scripmaster_df() -> pd.DataFrame:
+    resp = requests.get(SCRIPMASTER_URL, timeout=30)
+    resp.raise_for_status()
+    df = pd.DataFrame(resp.json())
+    return df[(df["exch_seg"] == "NFO") & (df["name"] == "NIFTY")].copy()
+def compute_dynamic_kelly_alloc(state: dict) -> dict:
+    """Caps warm-up (<15 trades) at 2.5% risk and applies DD + streak brakes."""
+    current_cap = float(state.get("current_capital", 100000.0))
+    peak_cap = max(float(state.get("peak_capital", current_cap)), current_cap, 1.0)
+    live_dd_pct = max(
+        float(state.get("max_drawdown_pct", 0.0)),
+        ((peak_cap - current_cap) / peak_cap) * 100.0,
+    )
+    if live_dd_pct >= 18.0:
+        return {
+            "circuit_breaker_triggered": True,
+            "risk_pct": 0.0,
+            "max_alloc_pct": 0.0,
+            "dd_pct": round(live_dd_pct, 2),
+        }
 
+    history = state.get("trade_history", []) or []
+    completed = len(history)
+    if completed < 15:
+        risk_pct = 0.025
+        max_alloc_pct = 0.65
+    else:
+        wins = [
+            float(t.get("net_pnl", 0.0))
+            for t in history
+            if float(t.get("net_pnl", 0.0)) > 0
+        ]
+        losses = [
+            abs(float(t.get("net_pnl", 0.0)))
+            for t in history
+            if float(t.get("net_pnl", 0.0)) <= 0
+        ]
+        win_rate = len(wins) / completed
+        avg_win = float(np.mean(wins)) if wins else 1.0
+        avg_loss = float(np.mean(losses)) if losses else 1.0
+        payoff = max(avg_win / max(avg_loss, 1e-6), 0.1)
+        raw_kelly = max(0.0, win_rate - ((1.0 - win_rate) / payoff))
+        risk_pct = min(0.04, max(0.01, 0.35 * raw_kelly))
+        max_alloc_pct = 0.75
 
-def compute_dynamic_kelly_alloc(state: dict[str, Any]) -> dict[str, float | bool]:
-  """v11.1 sizing: caps warm-up (<15 completed trades) risk at 2.5%."""
-  max_dd = float(state.get("max_drawdown_pct", 0.0))
-  loss_streak = int(state.get("loss_streak", 0))
-  total_trades = int(
-      state.get("total_trades", len(state.get("trade_history", [])))
-  )
+    if live_dd_pct >= 12.0:
+        risk_pct *= 0.55
+        max_alloc_pct *= 0.70
+    elif live_dd_pct >= 7.5:
+        risk_pct *= 0.75
+        max_alloc_pct *= 0.85
 
-  if max_dd >= 18.0:
-    return {"halted": True, "risk_pct": 0.0, "max_alloc_pct": 0.0}
+    if int(state.get("loss_streak", 0)) >= 2:
+        risk_pct *= 0.65
+        max_alloc_pct *= 0.80
 
-  if total_trades < 15:
-    risk_pct = 0.025
-    max_alloc_pct = 0.65
-  elif max_dd >= 12.0:
-    risk_pct = 0.030
-    max_alloc_pct = 0.72
-  elif max_dd >= 7.5:
-    risk_pct = 0.040
-    max_alloc_pct = 0.82
-  else:
-    risk_pct = 0.065
-    max_alloc_pct = 0.92
-
-  if loss_streak >= 2:
-    risk_pct *= 0.65
-    max_alloc_pct *= 0.80
-
-  return {
-      "halted": False,
-      "risk_pct": round(risk_pct, 4),
-      "max_alloc_pct": round(max_alloc_pct, 4),
-  }
-def compute_institutional_levels(df: pd.DataFrame) -> dict[str, float]:
-  """Volume Profile (POC/VAH/VAL), session AVWAP, and rolling ATR14."""
-  typical = (df["high"] + df["low"] + df["close"]) / 3.0
-  vol = df["volume"].replace(0, 1.0)
-  avwap = float((typical * vol).sum() / vol.sum())
-
-  bins = pd.cut(typical, bins=24)
-  vp = df.groupby(bins, observed=False)["volume"].sum()
-  poc_bin = vp.idxmax()
-  poc = float((poc_bin.left + poc_bin.right) / 2.0)
-
-  total_vol = float(vp.sum())
-  sorted_vp = vp.sort_values(ascending=False)
-  cum = sorted_vp.cumsum()
-  va_bins = sorted_vp[cum <= total_vol * 0.70].index
-  vah = float(max(b.right for b in va_bins)) if len(va_bins) else poc
-  val = float(min(b.left for b in va_bins)) if len(va_bins) else poc
-
-  prev_close = df["close"].shift(1).fillna(df["close"])
-  tr = pd.concat(
-      [
-          df["high"] - df["low"],
-          (df["high"] - prev_close).abs(),
-          (df["low"] - prev_close).abs(),
-      ],
-      axis=1,
-  ).max(axis=1)
-  atr14 = float(tr.rolling(14, min_periods=1).mean().iloc[-1])
-
-  return {
-      "avwap": avwap,
-      "poc": poc,
-      "vah": vah,
-      "val": val,
-      "atr14": max(atr14, 8.0),
-  }
-
-
-def is_unconfirmed_boundary_chase(
-    direction: str,
-    spot: float,
-    bar_close: float,
-    daily_df: pd.DataFrame | None,
-    lookback: int = 15,
-    buffer_pts: float = 25.0,
-) -> bool:
-  """Blocks chasing into a multi-session floor/ceiling without a confirmed close outside it."""
-  if daily_df is None or daily_df.empty:
-    return False
-  window = daily_df.tail(lookback)
-  floor_px = float(window["low"].min())
-  ceil_px = float(window["high"].max())
-
-  if direction == "BEAR" and (floor_px - buffer_pts) <= spot <= (floor_px + buffer_pts):
-    return bar_close >= floor_px
-  if direction == "BULL" and (ceil_px - buffer_pts) <= spot <= (ceil_px + buffer_pts):
-    return bar_close <= ceil_px
-  return False
-
-
-def fetch_scripmaster_df(timeout: int = 20) -> pd.DataFrame:
-  resp = requests.get(SCRIPMASTER_URL, timeout=timeout)
-  resp.raise_for_status()
-  df = pd.DataFrame(resp.json())
-  return df[
-      (df["exch_seg"] == "NFO")
-      & (df["name"] == "NIFTY")
-      & (df["instrumenttype"] == "OPTIDX")
-  ].copy()
-
-
-def _norm_cdf(x: float) -> float:
-  return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
-
-
-def compute_bs_greeks(
-    spot: float, strike: float, t_years: float, iv: float, opt_type: str
-) -> dict[str, float]:
-  t = max(t_years, 1e-4)
-  sigma = max(iv, 0.05)
-  r = 0.065
-  d1 = (math.log(spot / strike) + (r + 0.5 * sigma * sigma) * t) / (
-      sigma * math.sqrt(t)
-  )
-  d2 = d1 - sigma * math.sqrt(t)
-  pdf = math.exp(-0.5 * d1 * d1) / math.sqrt(2.0 * math.pi)
-  if opt_type.upper() == "CE":
-    delta = _norm_cdf(d1)
-    theta = (
-        -(spot * pdf * sigma) / (2.0 * math.sqrt(t))
-        - r * strike * math.exp(-r * t) * _norm_cdf(d2)
-    ) / 365.0
-  else:
-    delta = _norm_cdf(d1) - 1.0
-    theta = (
-        -(spot * pdf * sigma) / (2.0 * math.sqrt(t))
-        + r * strike * math.exp(-r * t) * _norm_cdf(-d2)
-    ) / 365.0
-  gamma = pdf / (spot * sigma * math.sqrt(t))
-  return {"delta": delta, "gamma": gamma, "theta": theta}
-def select_optimal_gamma_theta_structure(
-    spot: float,
-    direction: str,
-    chain_by_strike: dict[tuple[int, str], dict[str, Any]],
-    capital: float,
-    alloc: dict[str, float | bool],
-) -> dict[str, Any] | None:
-  """Builds a vertical debit spread: buy 0/-1 ITM step, sell +3 OTM steps."""
-  opt_type = "CE" if direction == "BULL" else "PE"
-  atm = int(round(spot / STRIKE_STEP) * STRIKE_STEP)
-
-  if direction == "BULL":
-    long_strike = atm - STRIKE_STEP
-    short_strike = atm + (3 * STRIKE_STEP)
-  else:
-    long_strike = atm + STRIKE_STEP
-    short_strike = atm - (3 * STRIKE_STEP)
-
-  long_leg = chain_by_strike.get((long_strike, opt_type))
-  short_leg = chain_by_strike.get((short_strike, opt_type))
-  if not long_leg or not short_leg:
-    long_strike = atm
-    long_leg = chain_by_strike.get((long_strike, opt_type))
-  if not long_leg or not short_leg:
-    return None
-
-  long_ltp = float(long_leg["ltp"])
-  short_ltp = float(short_leg["ltp"])
-  net_debit = round(long_ltp - short_ltp, 2)
-  if net_debit <= 15.0:
-    return None
-
-  cost_per_lot = net_debit * NIFTY_LOT_SIZE
-  max_deploy = min(capital * float(alloc["max_alloc_pct"]), HARD_MAX_DEPLOYMENT)
-  lots = max(1, min(25, int(max_deploy // cost_per_lot)))
-
-  return {
-      "structure": "VERTICAL_DEBIT_SPREAD",
-      "direction": direction,
-      "opt_type": opt_type,
-      "lots": lots,
-      "qty": lots * NIFTY_LOT_SIZE,
-      "long_symbol": long_leg["symbol"],
-      "long_strike": long_strike,
-      "long_entry_ltp": long_ltp,
-      "short_symbol": short_leg["symbol"],
-      "short_strike": short_strike,
-      "short_entry_ltp": short_ltp,
-      "net_debit": net_debit,
-      "capital_used": round(cost_per_lot * lots, 2),
-  }
+    return {
+        "circuit_breaker_triggered": False,
+        "risk_pct": round(min(risk_pct, 0.025 if completed < 15 else 0.04), 5),
+        "max_alloc_pct": round(min(max_alloc_pct, 0.65 if completed < 15 else 0.75), 4),
+        "dd_pct": round(live_dd_pct, 2),
+    }
 
 
 def check_institutional_confluence(
     direction: str,
+    tier: str,
+    nifty_k_vel: float,
     bnf_k_vel: float,
     bnf_live: float,
     bnf_open: float,
+    vix_live: float = 14.0,
 ) -> bool:
-  """Universal BNF confirmation across all tiers with intraday open fallback."""
-  bnf_signal = bnf_k_vel if abs(bnf_k_vel) > 1e-6 else (bnf_live - bnf_open)
-  return bnf_signal > 0.0 if direction == "BULL" else bnf_signal < 0.0
+    """Universal Bank Nifty confirmation across all tiers with open-diff fallback."""
+    if vix_live >= 32.0:
+        return False
+    want = direction.upper()
+    if want == "CALL" and nifty_k_vel <= 0.0:
+        return False
+    if want == "PUT" and nifty_k_vel >= 0.0:
+        return False
+
+    bnf_signal = bnf_k_vel if abs(bnf_k_vel) > 1e-9 else (bnf_live - bnf_open)
+    if want == "CALL":
+        return bnf_signal > 0.0
+    if want == "PUT":
+        return bnf_signal < 0.0
+    return False
 
 
-def compute_sharpe_tstat(daily_returns: list[float]) -> tuple[float, float]:
-  non_zero = [r for r in daily_returns if abs(r) > 1e-9]
-  if len(non_zero) < 2:
-    return 0.0, 0.0
-  mean_r = sum(non_zero) / len(non_zero)
-  var_r = sum((r - mean_r) ** 2 for r in non_zero) / (len(non_zero) - 1)
-  std_r = math.sqrt(max(var_r, 1e-12))
-  sharpe = (mean_r / std_r) * math.sqrt(252.0)
-  t_stat = (mean_r / std_r) * math.sqrt(len(non_zero))
-  return round(sharpe, 2), round(t_stat, 2)
-
-
-def generate_gemini_audit(summary_payload: str) -> str:
-  api_key = os.getenv("GEMINI_API_KEY", "").strip()
-  if not api_key:
-    return "Gemini API key not configured; skipped automated audit."
-  for model in ("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash"):
-    url = (
-        f"https://googleapis.com"
-        f"{model}:generateContent?key={api_key}"
+def is_unconfirmed_boundary_chase(
+    spot: float,
+    last_close: float,
+    direction: str,
+    floor_15d: float,
+    ceil_15d: float,
+    buffer_pts: float = 25.0,
+) -> bool:
+    """Blocks chasing within 25 pts of a 15-session boundary without a confirmed close outside."""
+    want = direction.upper()
+    if want == "PUT" and floor_15d > 0:
+        near_floor = abs(spot - floor_15d) <= buffer_pts or (
+            floor_15d <= spot <= floor_15d + buffer_pts
+        )
+        confirmed_break = last_close < floor_15d
+        return near_floor and not confirmed_break
+    if want == "CALL" and ceil_15d > 0:
+        near_ceil = abs(ceil_15d - spot) <= buffer_pts or (
+            ceil_15d - buffer_pts <= spot <= ceil_15d
+        )
+        confirmed_break = last_close > ceil_15d
+        return near_ceil and not confirmed_break
+    return False
+def _pick_nearest_expiry(scrip_df: pd.DataFrame, now_dt: datetime):
+    today = now_dt.date()
+    expiries = sorted(
+        {
+            datetime.strptime(str(x), "%d%b%Y").date()
+            for x in scrip_df["expiry"].dropna().unique()
+            if datetime.strptime(str(x), "%d%b%Y").date() >= today
+        }
     )
-    try:
-      resp = requests.post(
-          url,
-          json={"contents": [{"parts": [{"text": summary_payload}]}]},
-          timeout=20,
-      )
-      if resp.status_code == 200:
-        return resp.json()["candidates"][0]["content"]["parts"][0]["text"]
-    except requests.RequestException:
-      continue
-  return "Weekly Gemini audit unavailable across fallback models."
+    return expiries[0].strftime("%d%b%Y").upper() if expiries else None
+
+
+def _lookup_option_row(
+    scrip_df: pd.DataFrame, expiry: str, strike_pts: int, opt_type: str
+):
+    target_strike = float(strike_pts) * 100.0
+    sub = scrip_df[
+        (scrip_df["expiry"] == expiry)
+        & (scrip_df["symbol"].str.endswith(opt_type))
+        & ((scrip_df["strike"].astype(float) - target_strike).abs() < 1.0)
+    ]
+    return sub.iloc[0] if not sub.empty else None
+
+
+def _fetch_nfo_ltp(smart_api, symbol: str, token: str) -> float:
+    data = smart_api.ltpData("NFO", symbol, str(token))
+    return float(data["data"]["ltp"])
+
+
+def select_optimal_gamma_theta_structure(
+    smart_api,
+    scrip_df: pd.DataFrame,
+    spot: float,
+    direction: str,
+    regime_mode: str,
+    state: dict,
+    alloc: dict,
+    tier_mult: float = 1.0,
+    now_dt: datetime = None,
+) -> dict:
+    """Constructs a VERTICAL_DEBIT_SPREAD (0/-1 ITM long, +3 OTM short, max 25 lots)."""
+    now_dt = now_dt or datetime.now(IST)
+    expiry = _pick_nearest_expiry(scrip_df, now_dt)
+    if not expiry:
+        return {}
+
+    step = 50
+    atm = int(round(spot / step) * step)
+    itm_steps = -1 if regime_mode == "TREND_ACCEL" else 0
+    if direction.upper() == "CALL":
+        opt_type = "CE"
+        long_strike = atm + itm_steps * step
+        short_strike = atm + 3 * step
+    else:
+        opt_type = "PE"
+        long_strike = atm - itm_steps * step
+        short_strike = atm - 3 * step
+
+    long_row = _lookup_option_row(scrip_df, expiry, long_strike, opt_type)
+    short_row = _lookup_option_row(scrip_df, expiry, short_strike, opt_type)
+    if long_row is None or short_row is None:
+        return {}
+
+    long_ltp = _fetch_nfo_ltp(smart_api, long_row["symbol"], long_row["token"])
+    short_ltp = _fetch_nfo_ltp(smart_api, short_row["symbol"], short_row["token"])
+    net_debit = max(round(long_ltp - short_ltp, 2), 1.0)
+
+    capital = min(float(state.get("current_capital", 100000.0)), HARD_DEPLOYMENT_CAP)
+    risk_budget = capital * float(alloc.get("risk_pct", 0.025)) * float(tier_mult)
+    alloc_budget = capital * float(alloc.get("max_alloc_pct", 0.65))
+    per_lot_cost = net_debit * LOT_SIZE
+    per_lot_risk = max(per_lot_cost * 0.30, 1.0)
+    lots = int(min(risk_budget / per_lot_risk, alloc_budget / max(per_lot_cost, 1.0)))
+    lots = max(1, min(lots, MAX_LOTS_CAP))
+
+    return {
+        "structure_type": "VERTICAL_DEBIT_SPREAD",
+        "expiry": expiry,
+        "opt_type": opt_type,
+        "long_symbol": long_row["symbol"],
+        "long_token": str(long_row["token"]),
+        "long_strike": long_strike,
+        "short_symbol": short_row["symbol"],
+        "short_token": str(short_row["token"]),
+        "short_strike": short_strike,
+        "entry_price": net_debit,
+        "orig_debit": net_debit,
+        "lots": lots,
+        "qty": lots * LOT_SIZE,
+    }
+
+
+def compute_sharpe_tstat(daily_returns: list) -> dict:
+    if len(daily_returns) < 2:
+        return {"sharpe": 0.0, "t_stat": 0.0}
+    arr = np.asarray(daily_returns, dtype=float)
+    std = float(np.std(arr, ddof=1))
+    if std <= 1e-12:
+        return {"sharpe": 0.0, "t_stat": 0.0}
+    mean = float(np.mean(arr))
+    sharpe = (mean / std) * math.sqrt(252.0)
+    t_stat = (mean / std) * math.sqrt(len(arr))
+    return {"sharpe": round(sharpe, 2), "t_stat": round(t_stat, 2)}
+
+
+def generate_gemini_audit(payload: dict) -> str:
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return "GEMINI_API_KEY missing; skipped automated audit."
+    prompt = (
+        "Provide a concise quantitative audit (under 180 words) of this NSE Nifty 50 "
+        "read-only paper forward test, noting the Day 10 cutover from v11.0 to v11.1:\n"
+        + json.dumps(payload, default=str)
+    )
+    for model in GEMINI_MODEL_CHAIN:
+        try:
+            resp = requests.post(
+                gemini_generate_url(model, api_key),
+                json={"contents": [{"parts": [{"text": prompt}]}]},
+                timeout=25,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        except Exception as exc:
+            print(f"[GEMINI WARN] {model} failed: {exc}")
+    return "All Gemini audit models failed; review logs manually."
