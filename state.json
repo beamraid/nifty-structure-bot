@@ -22,7 +22,50 @@
   "last_weekly_audit_date": "2026-12-11",
   "daily_pnl_inr": 0.0,
   "halted_today": false,
-  "active_position": null,
+  "active_position": {
+    "structure_type": "TREND_ACCEL_ATM_OTM",
+    "direction": "BEARISH",
+    "dte": 5,
+    "lotsize": 65,
+    "primary_leg": {
+      "token": "58589",
+      "symbol": "NIFTY22DEC2625500PE",
+      "strike": 25500.0,
+      "lotsize": 65,
+      "dte": 5,
+      "side": "BUY",
+      "lots": 1,
+      "entry_ltp": 157.35
+    },
+    "secondary_leg": {
+      "token": "58547",
+      "symbol": "NIFTY22DEC2625200PE",
+      "strike": 25200.0,
+      "lotsize": 65,
+      "dte": 5,
+      "side": "BUY",
+      "lots": 1,
+      "entry_ltp": 52.45
+    },
+    "long_lots": 2,
+    "short_lots": 0,
+    "primary_lots": 1,
+    "secondary_lots": 1,
+    "entry_price": 209.8,
+    "capital_deployed": 13637.0,
+    "entry_tier": "TIER2_SOLO",
+    "bayes_post_p": 0.5,
+    "hawkes_intensity": 2.056,
+    "reason": "T2 Solo Kalman Bear < AVWAP+POC (vel=-20.0, HMM_C=0.38, GARCH=13.2)",
+    "entry_time": "09:53:53 IST",
+    "entry_spot": 25484.1,
+    "entry_vix": 14.79,
+    "sl_price": 163.64,
+    "peak_price": 209.8,
+    "pyramid_stage": 0,
+    "initial_primary_lots": 1,
+    "initial_secondary_lots": 1
+  },
   "daily_cache": {},
   "trade_history": [
     {
@@ -70,7 +113,7 @@
       "exit_time": "09:42:48 IST"
     }
   ],
-  "last_updated_ist": "2026-12-17 09:53:03 IST",
+  "last_updated_ist": "2026-12-17 09:53:55 IST",
   "last_session_date": "2026-12-17",
   "daily_pnl": -637.8,
   "scorecard_sent_date": "",
