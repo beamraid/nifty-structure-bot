@@ -2,7 +2,7 @@
   "strategy_version": "v11.0-Apex-Manifold",
   "agent_mode": "READ_ONLY_PAPER_FORWARD_TEST_180D",
   "session_date": "2026-12-11",
-  "forward_test_day": 8,
+  "forward_test_day": 9,
   "total_forward_test_days": 180,
   "initial_capital": 100000.0,
   "current_capital": 89989.74,
@@ -22,7 +22,50 @@
   "last_weekly_audit_date": "2026-12-11",
   "daily_pnl_inr": 0.0,
   "halted_today": false,
-  "active_position": null,
+  "active_position": {
+    "structure_type": "TREND_ACCEL_ATM_OTM",
+    "direction": "BEARISH",
+    "dte": 5,
+    "lotsize": 65,
+    "primary_leg": {
+      "token": "58601",
+      "symbol": "NIFTY22DEC2625550PE",
+      "strike": 25550.0,
+      "lotsize": 65,
+      "dte": 5,
+      "side": "BUY",
+      "lots": 1,
+      "entry_ltp": 155.3
+    },
+    "secondary_leg": {
+      "token": "58551",
+      "symbol": "NIFTY22DEC2625250PE",
+      "strike": 25250.0,
+      "lotsize": 65,
+      "dte": 5,
+      "side": "BUY",
+      "lots": 1,
+      "entry_ltp": 52.9
+    },
+    "long_lots": 2,
+    "short_lots": 0,
+    "primary_lots": 1,
+    "secondary_lots": 1,
+    "entry_price": 208.2,
+    "capital_deployed": 13533.0,
+    "entry_tier": "TIER2_SOLO",
+    "bayes_post_p": 0.52,
+    "hawkes_intensity": 0.854,
+    "reason": "T2 Solo Kalman Bear < AVWAP+POC (vel=-10.3, HMM_C=0.00, GARCH=14.0)",
+    "entry_time": "09:22:45 IST",
+    "entry_spot": 25550.4,
+    "entry_vix": 14.67,
+    "sl_price": 162.4,
+    "peak_price": 208.2,
+    "pyramid_stage": 0,
+    "initial_primary_lots": 1,
+    "initial_secondary_lots": 1
+  },
   "daily_cache": {},
   "trade_history": [
     {
@@ -59,9 +102,9 @@
       "exit_time": "15:22:48 IST"
     }
   ],
-  "last_updated_ist": "2026-12-16 16:02:33 IST",
-  "last_session_date": "2026-12-16",
-  "daily_pnl": 1205.42,
-  "scorecard_sent_date": "2026-12-16",
+  "last_updated_ist": "2026-12-17 09:22:48 IST",
+  "last_session_date": "2026-12-17",
+  "daily_pnl": 0.0,
+  "scorecard_sent_date": "",
   "audit_sent_date": ""
 }
