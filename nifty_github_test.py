@@ -37,14 +37,11 @@ REENTRY_COOLDOWN_MIN = 30
 MAX_AVWAP_STRETCH_ATR = 1.8
 STATE_FILE = "state.json"
 
-
 def now_ist() -> datetime:
     return datetime.now(IST)
 
-
 def _hhmm_int(dt_obj: datetime) -> int:
     return dt_obj.hour * 100 + dt_obj.minute
-
 
 def _minutes_since(iso_ts: str, now_dt: datetime) -> float:
     if not iso_ts:
@@ -57,30 +54,26 @@ def _minutes_since(iso_ts: str, now_dt: datetime) -> float:
     except Exception:
         return 9999.0
 
-
 def load_state() -> dict:
     with open(STATE_FILE, "r", encoding="utf-8") as f:
         return json.load(f)
-
 
 def save_state(state: dict) -> None:
     state["last_updated_ist"] = now_ist().isoformat()
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
 
-
 def connect_smartapi() -> SmartConnect:
     api_key = os.environ["ANGEL_API_KEY"].strip()
     client_code = os.environ["ANGEL_CLIENT_CODE"].strip()
-    pin = os.environ["ANGEL_PIN"].strip()
+    mpin = os.environ["ANGEL_MPIN"].strip()
     totp_secret = os.environ["ANGEL_TOTP_SECRET"].strip()
     smart = SmartConnect(api_key=api_key)
     totp = pyotp.TOTP(totp_secret).now()
-    session = smart.generateSession(client_code, pin, totp)
+    session = smart.generateSession(client_code, mpin, totp)
     if not session.get("status"):
         raise RuntimeError(f"SmartAPI login failed: {session}")
     return smart
-
 
 def fetch_nse_index_ltps(smart_api: SmartConnect) -> dict:
     tokens = [NIFTY_TOKEN, BANKNIFTY_TOKEN, INDIA_VIX_TOKEN]
@@ -92,7 +85,6 @@ def fetch_nse_index_ltps(smart_api: SmartConnect) -> dict:
         if tok not in out:
             raise RuntimeError(f"Missing index LTP for token {tok}")
     return out
-
 
 def fetch_candles(
     smart_api: SmartConnect,
@@ -143,7 +135,6 @@ def _build_flat_bnf_fallback(
         }
     )
 
-
 def compute_institutional_levels(df: pd.DataFrame) -> dict:
     high = df["high"].astype(float)
     low = df["low"].astype(float)
@@ -171,7 +162,6 @@ def compute_institutional_levels(df: pd.DataFrame) -> dict:
         "ceil_15d": round(ceil_15d, 2),
         "poc": round(poc, 2),
     }
-
 
 def run_kalman_filter_2d(df: pd.DataFrame, atr14: float = 40.0) -> tuple:
     """Damps opening gap jump (max 0.35 * ATR14) and normalizes velocity by ATR14."""
@@ -203,7 +193,6 @@ def run_kalman_filter_2d(df: pd.DataFrame, atr14: float = 40.0) -> tuple:
 
     norm_vel = float(x[1, 0]) / max(float(atr14), 1.0)
     return float(x[0, 0]), round(norm_vel, 4)
-
 
 def detect_midday_coil_breakout(df: pd.DataFrame, atr14: float):
     """Detects a rolling 6-bar coil (range < 0.65 * ATR14) followed by breakout."""
@@ -283,7 +272,6 @@ def evaluate_v11_manifold_signal(
         "regime_mode": regime_mode,
     }
 
-
 def _live_spread_value(smart_api: SmartConnect, pos: dict) -> float:
     l_data = smart_api.ltpData("NFO", pos["long_symbol"], pos["long_token"])
     s_data = smart_api.ltpData("NFO", pos["short_symbol"], pos["short_token"])
@@ -291,7 +279,6 @@ def _live_spread_value(smart_api: SmartConnect, pos: dict) -> float:
         round(float(l_data["data"]["ltp"]) - float(s_data["data"]["ltp"]), 2),
         0.05,
     )
-
 
 def manage_v11_position(
     smart_api: SmartConnect,
@@ -347,7 +334,6 @@ def manage_v11_position(
         "exit_price": mark,
         "net_pnl": round(gross_pnl - charges, 2),
     }
-
 
 def apply_exit_to_state(state: dict, exit_event: dict, now_dt: datetime) -> None:
     net_pnl = float(exit_event["net_pnl"])
@@ -520,7 +506,6 @@ def run_agent() -> None:
         send_telegram_alert(f"WEEKLY GEMINI AUDIT ({today_str})\n{audit_text}")
 
     save_state(state)
-
 
 if __name__ == "__main__":
     run_agent()
