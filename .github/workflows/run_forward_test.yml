@@ -4,6 +4,10 @@ on:
   schedule:
     # 15:15 IST (09:45 UTC) dedicated EOD square-off trigger (Mon-Fri)
     - cron: "45 9 * * 1-5"
+  repository_dispatch:
+    types:
+      - nifty-tick
+      - run-forward-test
   workflow_dispatch:
     inputs:
       run_agent:
@@ -57,11 +61,11 @@ jobs:
         run: python stress_test_v11.py
 
       - name: Run v11.1 forward-test agent
-        if: ${{ github.event_name == 'schedule' || inputs.run_agent }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_agent }}
         run: python nifty_github_test.py
 
       - name: Persist state.json safely
-        if: ${{ github.event_name == 'schedule' || inputs.run_agent }}
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_agent }}
         run: |
           if git diff --quiet state.json; then
             echo "No state.json changes to commit."
