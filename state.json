@@ -2,7 +2,7 @@
   "strategy_version": "v11.1-Apex-Manifold",
   "agent_mode": "READ_ONLY_PAPER_FORWARD_TEST_180D",
   "session_date": "2026-12-11",
-  "forward_test_day": 11,
+  "forward_test_day": 12,
   "total_forward_test_days": 180,
   "initial_capital": 100000.0,
   "current_capital": 86247.52,
@@ -83,11 +83,11 @@
       "exit_time": "10:22:55 IST"
     }
   ],
-  "last_updated_ist": "2026-12-21T16:52:42.418677+05:30",
-  "last_session_date": "2026-12-21",
+  "last_updated_ist": "2026-12-22T09:02:43.762244+05:30",
+  "last_session_date": "2026-12-22",
   "daily_pnl": -3742.22,
   "scorecard_sent_date": "2026-12-21",
   "audit_sent_date": "2026-12-18",
-  "bnf_open": 63395.7,
+  "bnf_open": null,
   "session_start_capital": 86247.52
 }
