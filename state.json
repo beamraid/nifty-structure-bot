@@ -21,6 +21,7 @@
     0.0,
     0.0,
     0.0,
+    0.0,
     0.0
   ],
   "last_cas_date": "2026-12-11",
@@ -86,10 +87,10 @@
       "exit_time": "10:22:55 IST"
     }
   ],
-  "last_updated_ist": "2026-12-28T15:32:39.735415+05:30",
+  "last_updated_ist": "2026-12-28T15:42:45.900941+05:30",
   "last_session_date": "2026-12-28",
   "daily_pnl": -3742.22,
-  "scorecard_sent_date": "2026-12-24",
+  "scorecard_sent_date": "2026-12-28",
   "audit_sent_date": "2026-12-18",
   "bnf_open": 62558.05,
   "session_start_capital": 86247.52
